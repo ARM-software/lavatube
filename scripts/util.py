@@ -2269,7 +2269,17 @@ def loadfunc(name, node, target, header):
 	if name in spec.draw_commands:
 		z.do('if (reader.is_stateful()) postprocess_draw_command(cb_context, commandbuffer_index, commandbuffer_data);')
 	if name in spec.compute_commands:
-		z.do('if (reader.is_stateful()) postprocess_compute_command(cb_context, commandbuffer_index, commandbuffer_data);')
+		if name == 'vkCmdDispatch':
+			dispatch = '{ VKCMDDISPATCH, { groupCountX, groupCountY, groupCountZ } }'
+		elif name in ['vkCmdDispatchBase', 'vkCmdDispatchBaseKHR']:
+			dispatch = '{ VKCMDDISPATCHBASE, { groupCountX, groupCountY, groupCountZ }, { baseGroupX, baseGroupY, baseGroupZ } }'
+		elif name == 'vkCmdDispatchIndirect':
+			dispatch = '{ VKCMDDISPATCHINDIRECT, {}, {}, buffer_index, offset }'
+		elif name == 'vkCmdDispatchIndirect2KHR':
+			dispatch = '{ VKCMDDISPATCHINDIRECT2KHR, {}, {}, CONTAINER_INVALID_INDEX, 0, pInfo->addressRange.address }'
+		else:
+			dispatch = '{ %s }' % name.upper()
+		z.do('if (reader.is_stateful()) postprocess_compute_command(cb_context, commandbuffer_index, commandbuffer_data, %s);' % dispatch)
 	if name in spec.raytracing_commands:
 		z.do('if (reader.is_stateful()) postprocess_raytracing_command(cb_context, commandbuffer_index, commandbuffer_data);')
 	if name == 'vkBeginCommandBuffer':

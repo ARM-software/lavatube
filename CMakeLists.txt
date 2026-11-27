@@ -1959,10 +1959,27 @@ layer_test(device_local_memory device_local_memory)
 #layer_test(memory_tracking_race memory_tracking_race) # TBD add support - and make it run faster
 layer_test(as_scatter_upload as_scatter_upload)
 
+layer_test(calibrated_timestamps calibrated_timestamps)
+layer_test(conditional_rendering conditional_rendering)
+layer_test( device_fault_ext device_fault_ext)
+layer_test(dynamic_vertex_state dynamic_vertex_state)
+layer_test(line_rasterization line_rasterization)
+layer_test(modern_triangle modern_triangle)
+#layer_test(present_wait2 present_wait2)
+layer_test(push_descriptor_2 push_descriptor_2)
+#layer_test(queue_remap_timeline queue_remap_timeline) # hangs
+layer_test(raytracing_position raytracing_position)
+layer_test(render_pass_striped render_pass_striped)
+#layer_test(strict_sync_window strict_sync_window)
+layer_test(updatedescriptor_3 updatedescriptor_3)
+#layer_test(window_1 window_1)
+layer_test(init init)
+
 # These require the Mali GPU model for now:
 model_layer_test(shader_core_properties shader_core_properties)
 model_layer_test(shader_core_builtins shader_core_builtins)
 model_layer_test(shader_instrumentation shader_instrumentation)
+model_layer_test(performance_counters performance_counters)
 
 # The two below will fail as we lack support for interleaved data for VK_EXT_multi_draw for now
 #layer_test(graphics_multi_draw_stride16 graphics_multi_draw --multi-draw-mode indexed --stride-mode aligned16)

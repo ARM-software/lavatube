@@ -826,6 +826,15 @@ struct trackedpipelinelayout : trackable
 
 struct trackedcommand // does _not_ inherit trackable
 {
+	struct compute_dispatch
+	{
+		lava_function_id command = VKCMDDISPATCH;
+		VkDispatchIndirectCommand groups = { 1, 1, 1 };
+		VkDispatchIndirectCommand base = {};
+		uint32_t buffer_index = CONTAINER_INVALID_INDEX;
+		VkDeviceSize offset = 0;
+		VkDeviceAddress address = 0;
+	};
 	enum trace_rays_mode
 	{
 		TRACE_RAYS_DIRECT = 0,
@@ -835,6 +844,7 @@ struct trackedcommand // does _not_ inherit trackable
 
 	lava_function_id id;
 	change_source source;
+	compute_dispatch dispatch;
 	union data
 	{
 		struct bind_descriptorsets

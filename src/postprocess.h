@@ -70,4 +70,4 @@ void postprocess_vkCmdDispatchDataGraphARM(callback_context& cb, VkCommandBuffer
 // These three are special. They are called directly from the generated code. TBD: Should come up with a better interface for these.
 void postprocess_draw_command(callback_context& cb, uint32_t commandbuffer_index, trackedcmdbuffer& commandbuffer_data);
 void postprocess_raytracing_command(callback_context& cb, uint32_t commandbuffer_index, trackedcmdbuffer& commandbuffer_data);
-void postprocess_compute_command(callback_context& cb, uint32_t commandbuffer_index, trackedcmdbuffer& commandbuffer_data);
+void postprocess_compute_command(callback_context& cb, uint32_t commandbuffer_index, trackedcmdbuffer& commandbuffer_data, const trackedcommand::compute_dispatch& dispatch);

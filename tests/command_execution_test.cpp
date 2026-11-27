@@ -1,9 +1,17 @@
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
+
 #include "execute_commands.h"
 #include "markings.h"
 #include "postprocess.h"
 #include "read.h"
 #include "read_auto.h"
 #include "suballocator.h"
+#include "command_execution_compressed_copy.inc"
+#include "command_execution_compressed_broadcast.inc"
+#include "command_execution_compressed_read.inc"
+#include "command_execution_compressed_snapshot.inc"
 
 #include <cassert>
 #include <chrono>
@@ -14,6 +22,10 @@
 #include <initializer_list>
 #include <list>
 #include <vector>
+#include <csignal>
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #pragma GCC diagnostic ignored "-Wunused-variable"
 #pragma GCC diagnostic ignored "-Wunused-function"
@@ -97,6 +109,8 @@ static const unsigned char command_execution_compute_spv[] = {
 	0x38, 0x00, 0x01, 0x00,
 };
 
+#include "command_execution_pointer_coverage.inc"
+#include "command_execution_dispatch.inc"
 #include "command_execution_shaders.inc"
 #include "command_execution_bda_composite.inc"
 
@@ -461,7 +475,7 @@ struct compute_shader_fixture
 	std::vector<descriptor_buffer_payload> descriptor_buffer_payloads;
 	command_execution_data data;
 
-	compute_shader_fixture()
+	compute_shader_fixture(VkDeviceSize descriptor_buffer_size = compute_shader_descriptor_buffer_size, VkDeviceSize output_buffer_size = compute_shader_buffer_size)
 		: data {
 			.device_data = device_data,
 			.cmdbuffer_data = cmdbuffer_data,
@@ -474,8 +488,8 @@ struct compute_shader_fixture
 		VkBuffer_index.clear();
 		VkBuffer_index.resize(3);
 		init_buffer(0, compute_shader_buffer_size);
-		init_buffer(1, compute_shader_buffer_size);
-		init_buffer(2, compute_shader_descriptor_buffer_size);
+		init_buffer(1, output_buffer_size);
+		init_buffer(2, descriptor_buffer_size);
 		VkBuffer_index[0].usage |= VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
 		VkBuffer_index[1].usage |= VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
 		VkBuffer_index[2].usage |= VK_BUFFER_USAGE_RESOURCE_DESCRIPTOR_BUFFER_BIT_EXT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
@@ -503,7 +517,7 @@ struct compute_shader_fixture
 		device_data.allocator = &allocator;
 
 		set_storage_buffer_binding(data, 0, 0, &VkBuffer_index[0], 0, compute_shader_buffer_size);
-		set_storage_buffer_binding(data, 0, 1, &VkBuffer_index[1], 0, compute_shader_buffer_size);
+		set_storage_buffer_binding(data, 0, 1, &VkBuffer_index[1], 0, output_buffer_size);
 	}
 
 	~compute_shader_fixture()
@@ -523,6 +537,69 @@ struct compute_shader_fixture
 	}
 };
 
+// Copy a descending source sequence into padded slots, then consume every
+// pointer in another dispatch. Each slot has a distinct host-write source.
+static void execute_compressed_pointer_table(bool snapshot, bool broadcast)
+{
+	compute_shader_fixture fixture(48, 48);
+	const VkDeviceAddress target_address = 0x990000000ull;
+	VkBuffer_index[0].capture_device_address = target_address;
+	VkBuffer_index[0].device_address = target_address;
+	VkBuffer_index[0].usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+	fixture.device_address_remapping.add(target_address, &VkBuffer_index[0]);
+	const auto input = fixture.allocator.find_buffer_memory(2);
+	const auto output = fixture.allocator.find_buffer_memory(1);
+	std::memset(input.mapped, 0xaa, 48);
+	std::memset(output.mapped, 0xbb, 48);
+	for (uint32_t i = 0; i < 3; ++i)
+	{
+		std::memcpy(static_cast<char*>(input.mapped) + i * 16, &target_address, sizeof(target_address));
+		VkBuffer_index[2].source.register_source(i * 16, 8, make_source(70 + i), 1, 0, VK_OBJECT_TYPE_BUFFER, 2);
+	}
+	fixture.stage().unique_index = broadcast ? 104 : (snapshot ? 101 : 100);
+	fixture.stage().code = broadcast
+		? shader_code_from_bytes(command_execution_compressed_broadcast_spv, sizeof(command_execution_compressed_broadcast_spv))
+		: shader_code_from_bytes(command_execution_compressed_copy_spv, sizeof(command_execution_compressed_copy_spv));
+	fixture.stage().enables_device_address = true;
+	if (broadcast)
+	{
+		fixture.stage().specialization_constants.push_back({ 0, 0, sizeof(target_address) });
+		fixture.stage().specialization_data.resize(sizeof(target_address));
+		std::memcpy(fixture.stage().specialization_data.data(), &target_address, sizeof(target_address));
+		fixture.stage().specialization_sources.register_source(0, sizeof(target_address), make_source(70), 1, 0, VK_OBJECT_TYPE_BUFFER, 2);
+		fixture.stage().specialization_sources_valid = true;
+	}
+	fixture.cmdbuffer_data.commands.back().dispatch.groups = { 3, 1, 1 };
+	set_storage_buffer_binding(fixture.data, 0, 0, &VkBuffer_index[2], 0, 48);
+	assert(execute_commands(fixture.data));
+	for (uint32_t i = 0; i < 3; ++i)
+	{
+		VkDeviceAddress value = 0;
+		std::memcpy(&value, static_cast<char*>(output.mapped) + i * 16, sizeof(value));
+		assert(value == target_address);
+		assert(reinterpret_cast<unsigned char*>(output.mapped)[i * 16 + 8] == 0xbb);
+		change_source source;
+		assert(VkBuffer_index[1].source.try_get_source(i * 16, 8, source));
+		assert(same_source(source, make_source(broadcast ? 70 : 72 - i)));
+	}
+	fixture.stage().unique_index = broadcast ? 105 : (snapshot ? 103 : 102);
+	fixture.stage().code = snapshot
+		? shader_code_from_bytes(command_execution_compressed_snapshot_spv, sizeof(command_execution_compressed_snapshot_spv))
+		: shader_code_from_bytes(command_execution_compressed_read_spv, sizeof(command_execution_compressed_read_spv));
+	set_storage_buffer_binding(fixture.data, 0, 0, &VkBuffer_index[1], 0, 48);
+	assert(execute_commands(fixture.data));
+	assert(fixture.global_output_rewrite_queue.size() == (broadcast ? 1 : 3));
+	for (const auto& rewrite : fixture.global_output_rewrite_queue)
+	{
+		assert(rewrite.markings && rewrite.markings->count == 1);
+		assert(rewrite.object_index == 2);
+		const uint64_t offset = rewrite.markings->pOffsets[0];
+		assert(offset == 0 || offset == 16 || offset == 32);
+		assert(same_source(rewrite.source, make_source(70 + offset / 16)));
+	}
+	for (auto& rewrite : fixture.global_output_rewrite_queue) free_marked_offsets(rewrite.markings);
+}
+
 static void execute_compute_shader()
 {
 	compute_shader_fixture fixture;
@@ -534,6 +611,102 @@ static void execute_compute_shader()
 	assert(fixture.data.stats.commands == 2);
 	assert(fixture.data.stats.execution_commands == 1);
 	assert(fixture.descriptor_buffer_payloads.empty());
+}
+
+// Indirect arguments must be read after preceding commands execute, on every submit.
+static void execute_compute_dispatch_dimensions(lava_function_id command, bool shader_object = false)
+{
+	compute_shader_fixture fixture(compute_shader_descriptor_buffer_size, sizeof(double));
+	fixture.stage().unique_index = 100 + command;
+	fixture.stage().code = shader_code_from_bytes(command_execution_dispatch_spv, sizeof(command_execution_dispatch_spv));
+	auto& dispatch = fixture.cmdbuffer_data.commands.back().dispatch;
+	dispatch.command = command;
+	dispatch.groups = { 2, 3, 4 };
+	if (command == VKCMDDISPATCHBASE) dispatch.base = { 5, 6, 7 };
+	if (command == VKCMDDISPATCHINDIRECT || command == VKCMDDISPATCHINDIRECT2KHR)
+	{
+		dispatch.base = {};
+		dispatch.groups = {};
+		dispatch.buffer_index = 2;
+		dispatch.offset = 16;
+		VkBuffer_index[2].device_address = 0x100000;
+		fixture.device_address_remapping.add(0x100000, &VkBuffer_index[2]);
+		dispatch.address = 0x100010;
+		trackedcommand update { VKCMDUPDATEBUFFER };
+		update.source = make_source(20);
+		update.data.update_buffer.buffer_index = 2;
+		update.data.update_buffer.offset = 16;
+		update.data.update_buffer.size = sizeof(VkDispatchIndirectCommand);
+		update.data.update_buffer.values = static_cast<char*>(malloc(sizeof(VkDispatchIndirectCommand)));
+		const VkDispatchIndirectCommand groups = { 2, 3, 4 };
+		memcpy(update.data.update_buffer.values, &groups, sizeof(groups));
+		auto before_dispatch = fixture.cmdbuffer_data.commands.end();
+		--before_dispatch;
+		fixture.cmdbuffer_data.commands.insert(before_dispatch, update);
+	}
+	if (shader_object)
+	{
+		VkShaderEXT_index.resize(1);
+		VkShaderEXT_index[0].index = 0;
+		VkShaderEXT_index[0].stage = fixture.stage();
+		VkShaderEXT_index[0].stage.unique_index += 1000;
+		fixture.cmdbuffer_data.commands.front().id = VKCMDBINDSHADERSEXT;
+		auto& binding = fixture.cmdbuffer_data.commands.front().data.bind_shaders_ext;
+		binding.stageCount = 1;
+		binding.shader_types = static_cast<VkShaderStageFlagBits*>(malloc(sizeof(VkShaderStageFlagBits)));
+		binding.shader_objects = static_cast<uint32_t*>(malloc(sizeof(uint32_t)));
+		binding.shader_types[0] = VK_SHADER_STAGE_COMPUTE_BIT;
+		binding.shader_objects[0] = 0;
+	}
+	const bool executed = execute_commands(fixture.data);
+	assert(executed);
+	const double expected = command == VKCMDDISPATCHBASE ? 578432.0 : 432.0;
+	double actual = 0;
+	memcpy(&actual, fixture.allocator.find_buffer_memory(1).mapped, sizeof(actual));
+	assert(actual == expected);
+	if (command == VKCMDDISPATCHINDIRECT || command == VKCMDDISPATCHINDIRECT2KHR)
+	{
+		auto update = fixture.cmdbuffer_data.commands.begin();
+		++update;
+		const VkDispatchIndirectCommand groups = { 7, 8, 9 };
+		memcpy(update->data.update_buffer.values, &groups, sizeof(groups));
+		const bool repeated_executed = execute_commands(fixture.data);
+		assert(repeated_executed);
+		const double repeated_expected = 987.0;
+		memcpy(&actual, fixture.allocator.find_buffer_memory(1).mapped, sizeof(actual));
+		assert(actual == repeated_expected);
+	}
+}
+
+static void execute_incomplete_pointer_coverage()
+{
+	constexpr uint32_t slot_count = 65537; // One more than the simulator's enumeration limit.
+	compute_shader_fixture fixture(slot_count * sizeof(VkDeviceAddress));
+	fixture.stage().unique_index = 2000;
+	fixture.stage().code = shader_code_from_bytes(command_execution_pointer_coverage_spv, sizeof(command_execution_pointer_coverage_spv));
+	fixture.stage().enables_device_address = true;
+	fixture.cmdbuffer_data.commands.back().dispatch.groups = { slot_count, 1, 1 };
+	VkBuffer_index[0].device_address = 0x100000;
+	fixture.device_address_remapping.add(0x100000, &VkBuffer_index[0]);
+	const suballoc_location table = fixture.allocator.find_buffer_memory(2);
+	for (uint32_t i = 0; i < slot_count; ++i)
+	{
+		const VkDeviceAddress address = 0x100000;
+		memcpy((std::byte*)table.mapped + i * sizeof(address), &address, sizeof(address));
+	}
+	VkBuffer_index[2].source.register_source(0, VkBuffer_index[2].size, make_source(21));
+	set_storage_buffer_binding(fixture.data, 0, 0, &VkBuffer_index[2], 0, VkBuffer_index[2].size);
+	execute_commands(fixture.data);
+}
+
+static void execute_zero_compute_dispatch()
+{
+	compute_shader_fixture fixture;
+	fixture.cmdbuffer_data.commands.back().dispatch.groups = { 1, 0, 1 };
+	const bool executed = execute_commands(fixture.data);
+	assert(executed);
+	assert(fixture.output_value() == 0);
+	assert(fixture.stage().calls == 0);
 }
 
 static void execute_secondary_command_buffer()
@@ -1767,6 +1940,32 @@ static void execute_compute_shader_bda_interleave_copied_address_provenance()
 	allocator.destroy();
 }
 
+static void expect_simulator_abort(void (*test)(), const char* diagnostic)
+{
+	FILE* output = tmpfile();
+	assert(output);
+	const pid_t child = fork();
+	assert(child >= 0);
+	if (child == 0)
+	{
+		const rlimit no_core = { 0, 0 };
+		setrlimit(RLIMIT_CORE, &no_core);
+		p__debug_destination = output;
+		test();
+		_exit(0);
+	}
+	int status = 0;
+	const pid_t waited = waitpid(child, &status, 0);
+	assert(waited == child);
+	assert(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT);
+	rewind(output);
+	std::string text;
+	char line[1024];
+	while (fgets(line, sizeof(line), output)) text += line;
+	assert(text.find(diagnostic) != std::string::npos);
+	fclose(output);
+}
+
 int main(int argc, char** argv)
 {
 	unsigned perf_run = 0;
@@ -1793,6 +1992,15 @@ int main(int argc, char** argv)
 	execute_copy_buffer(true);
 	track_descriptor_set_layout_size();
 	execute_compute_shader();
+	execute_compressed_pointer_table(false, false);
+	execute_compressed_pointer_table(false, true);
+	execute_compressed_pointer_table(true, false);
+	execute_compute_dispatch_dimensions(VKCMDDISPATCH);
+	execute_compute_dispatch_dimensions(VKCMDDISPATCHBASE);
+	execute_compute_dispatch_dimensions(VKCMDDISPATCHBASE, true);
+	execute_compute_dispatch_dimensions(VKCMDDISPATCHINDIRECT);
+	execute_compute_dispatch_dimensions(VKCMDDISPATCHINDIRECT2KHR);
+	execute_zero_compute_dispatch();
 	execute_secondary_command_buffer();
 	execute_compute_shader_mutable_descriptor_buffer();
 	execute_compute_shader_descriptor_buffer_array();
@@ -1802,7 +2010,8 @@ int main(int argc, char** argv)
 	execute_compute_shader_push_descriptors();
 	execute_compute_shader_copy_provenance();
 	execute_compute_shader_bda_unbound_input();
-	execute_compute_shader_bda_composite_array();
+	expect_simulator_abort(execute_compute_shader_bda_composite_array, "requires unsupported full dispatch");
+	expect_simulator_abort(execute_incomplete_pointer_coverage, "incomplete read-side pointer coverage");
 	execute_compute_shader_bda_copied_address_chain();
 	execute_compute_shader_bda_two_lane_output_provenance();
 	execute_compute_shader_bda_interleave_copied_address_provenance();

@@ -5211,7 +5211,6 @@ static void translate_marked_offsets(lava_file_reader& reader, const VkMarkedOff
 		case VK_MARKING_TYPE_DESCRIPTOR_ARM:
 			{
 				const VkDescriptorType descriptor_type = markings->pSubTypes[i].descriptorType;
-				std::vector<uint8_t> descriptor_bytes;
 				const uint8_t* captured_descriptor = reinterpret_cast<const uint8_t*>((char*)ptr + offset);
 				lava::lock_guard lock(sync_mutex);
 				auto& queue = reader.parent->pending_descriptor_rewrites;
@@ -5222,15 +5221,12 @@ static void translate_marked_offsets(lava_file_reader& reader, const VkMarkedOff
 						&& offset + candidate.capture_bytes.size() <= size
 						&& memcmp(captured_descriptor, candidate.capture_bytes.data(), candidate.capture_bytes.size()) == 0;
 				});
-				if (it != queue.end())
-				{
-					descriptor_bytes = it->bytes;
-				}
-				if (descriptor_bytes.empty())
+				if (it == queue.end() || it->bytes.empty())
 				{
 					DLOG("%u: Leaving descriptor value at offset %lu unchanged; no pending rewrite matched", (unsigned)i, (unsigned long)offset);
 					break;
 				}
+				const auto& descriptor_bytes = it->bytes;
 				assert(offset + descriptor_bytes.size() <= size);
 				DLOG("%u: Changing descriptor value at offset %lu", (unsigned)i, (unsigned long)offset);
 				memcpy((char*)ptr + offset, descriptor_bytes.data(), descriptor_bytes.size());

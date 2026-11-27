@@ -777,7 +777,7 @@ void postprocess_raytracing_command(callback_context& cb, uint32_t commandbuffer
 	commandbuffer_data.commands.push_back(cmd);
 }
 
-void postprocess_compute_command(callback_context& cb, uint32_t commandbuffer_index, trackedcmdbuffer& commandbuffer_data)
+void postprocess_compute_command(callback_context& cb, uint32_t commandbuffer_index, trackedcmdbuffer& commandbuffer_data, const trackedcommand::compute_dispatch& dispatch)
 {
 	lava::lock_guard lock(sync_mutex);
 	if (!commandbuffer_data.commands.empty())
@@ -794,6 +794,7 @@ void postprocess_compute_command(callback_context& cb, uint32_t commandbuffer_in
 	}
 	trackedcommand cmd { VKCMDDISPATCH };
 	cmd.source = cb.reader.current;
+	cmd.dispatch = dispatch;
 	commandbuffer_data.commands.push_back(cmd);
 }
 

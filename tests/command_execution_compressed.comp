@@ -1,0 +1,30 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+layout(local_size_x = 1) in;
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer Target { uint value; };
+struct Slot { uint64_t address; uint64_t padding; };
+layout(set = 0, binding = 0, std430) buffer Input { Slot slots[]; } input_buffer;
+#if MODE == 0 || MODE == 3
+layout(set = 0, binding = 1, std430) buffer Output { Slot slots[]; } output_buffer;
+#endif
+#if MODE == 3
+layout(constant_id = 0) const uint64_t fixed_address = uint64_t(0);
+#endif
+void main()
+{
+#if MODE == 0 || MODE == 3
+#if MODE == 3
+    output_buffer.slots[gl_GlobalInvocationID.x].address = fixed_address;
+#else
+    output_buffer.slots[gl_GlobalInvocationID.x].address = input_buffer.slots[2 - gl_GlobalInvocationID.x].address;
+#endif
+#else
+    uint i = 2 - gl_GlobalInvocationID.x;
+    uint64_t address = input_buffer.slots[i].address;
+#if MODE == 2
+    input_buffer.slots[i].address = uint64_t(0);
+#endif
+    uint value = Target(address).value;
+#endif
+}

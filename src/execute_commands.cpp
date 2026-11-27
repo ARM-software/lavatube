@@ -524,13 +524,95 @@ static void merge_simulator_memory_metadata(const change_source& source, const s
 	}
 }
 
+// Compressed results describe source slots, including padding and descending
+// traversal. They intentionally have no scalar bit_components.
+static void collect_compressed_device_address_markings(const std::vector<simulator_buffer_range>& ranges,
+	const SPIRVSimulator::PhysicalAddressData& pointer_data, const SPIRVSimulator::MemoryFlagTracker& tracker,
+	std::vector<discovered_buffer_marking>& discovered)
+{
+	if (!pointer_data.HasValidPhysicalAddressRange()) ABORT("SPIR-V simulator returned an invalid compressed pointer result");
+	const auto& source = *pointer_data.physical_address_range->elementwise_source;
+	const auto& slots = source.slots;
+	if (slots.count == 0 || slots.element_size != sizeof(VkDeviceAddress)
+		|| source.kind == SPIRVSimulator::ElementwiseSourceStorageKind::Unavailable)
+	{
+		ABORT("SPIR-V simulator returned an unusable compressed pointer source");
+	}
+	uint64_t packed_size = 0;
+	if (source.kind == SPIRVSimulator::ElementwiseSourceStorageKind::PackedSnapshot
+		&& (!SPIRVSimulator::CheckedMulU64(slots.count, slots.element_size, packed_size)
+			|| packed_size != source.packed_snapshot.size()))
+	{
+		ABORT("SPIR-V simulator returned an incomplete pointer snapshot");
+	}
+	for (uint64_t i = 0; i < slots.count; ++i)
+	{
+		int64_t delta = 0;
+		uint64_t address = 0;
+		if (!SPIRVSimulator::CheckedMulI64ByU64(slots.byte_stride, i, delta)
+			|| !(delta >= 0 ? SPIRVSimulator::CheckedAddU64(slots.first_address, uint64_t(delta), address)
+				: SPIRVSimulator::CheckedSubU64(slots.first_address, SPIRVSimulator::MagnitudeI64(delta), address)))
+		{
+			ABORT("SPIR-V simulator compressed pointer slot address overflow");
+		}
+		if (source.kind == SPIRVSimulator::ElementwiseSourceStorageKind::PackedSnapshot)
+		{
+			const uint64_t snapshot_address = simulator_pointer_bits(source.packed_snapshot.data() + i * slots.element_size);
+			const auto spans = tracker.queryRangeDetailed(snapshot_address, slots.element_size);
+			uint64_t covered = 0;
+			for (const auto& span : spans)
+			{
+				if (covered == 0) address = span.root_address;
+				if (span.start != snapshot_address + covered || span.root_address != address + covered)
+				{
+					ABORT("SPIR-V compressed pointer snapshot has noncontiguous load-time provenance");
+				}
+				covered += span.end - span.start;
+			}
+			if (covered != slots.element_size)
+			{
+				ABORT("SPIR-V compressed pointer snapshot has incomplete load-time provenance");
+			}
+		}
+		VkDeviceSize local_offset = 0;
+		const simulator_buffer_range* range = find_simulator_range(ranges,
+			reinterpret_cast<const void*>(static_cast<uintptr_t>(address)), 0, sizeof(VkDeviceAddress), local_offset);
+		if (!range) ABORT("SPIR-V compressed pointer source is outside registered simulator ranges");
+		host_write_reference source_ref;
+		if (!get_range_source_reference(*range, local_offset, sizeof(VkDeviceAddress), source_ref))
+		{
+			abort_missing_range_source(*range, local_offset, sizeof(VkDeviceAddress), "SPIR-V compressed physical-address source marking");
+		}
+		VkMarkingSubTypeARM subtype{};
+		subtype.deviceAddressType = VK_DEVICE_ADDRESS_TYPE_BUFFER_ARM;
+		discovered.push_back({
+			.buffer_data = range->buffer_data,
+			.output_object_type = range_output_object_type(*range, source_ref),
+			.output_object_index = range_output_object_index(*range, source_ref),
+			.output_stage_index = range_output_stage_index(*range, source_ref),
+			.offset = range_output_offset(*range, source_ref, local_offset),
+			.size = sizeof(VkDeviceAddress),
+			.type = VK_MARKING_TYPE_DEVICE_ADDRESS_ARM,
+			.subtype = subtype,
+			.has_explicit_source = true,
+			.source = source_ref.source,
+		});
+	}
+}
+
 static void collect_simulator_physical_address_markings(const std::vector<simulator_buffer_range>& ranges,
-	const SPIRVSimulator::SimulationResults& results, std::vector<discovered_buffer_marking>& discovered)
+	const SPIRVSimulator::SimulationResults& results, const SPIRVSimulator::MemoryFlagTracker& tracker,
+	std::vector<discovered_buffer_marking>& discovered)
 {
 	VkMarkingSubTypeARM subtype{};
 	subtype.deviceAddressType = VK_DEVICE_ADDRESS_TYPE_BUFFER_ARM;
 	for (const SPIRVSimulator::PhysicalAddressData& pointer_data : results.physical_address_data)
 	{
+		if (pointer_data.physical_address_range.has_value())
+		{
+			collect_compressed_device_address_markings(ranges, pointer_data, tracker, discovered);
+			continue;
+		}
 		bool found_source = false;
 		for (const SPIRVSimulator::DataSourceBits& source : pointer_data.bit_components)
 		{
@@ -568,7 +650,7 @@ static void collect_simulator_physical_address_markings(const std::vector<simula
 }
 
 static bool run_spirv(command_execution_data& data, shader_stage& stage, const change_source& source,
-	VkPipelineBindPoint owner_bind_point, uint32_t owner_index, bool shader_object)
+	VkPipelineBindPoint owner_bind_point, uint32_t owner_index, bool shader_object, const trackedcommand::compute_dispatch* dispatch = nullptr)
 {
 	// Avoid rebuilding inputs for shaders the simulator has already proven cannot produce useful metadata.
 	// The simulator repeats this check in its constructor to handle another worker marking the shader meanwhile.
@@ -588,6 +670,12 @@ static bool run_spirv(command_execution_data& data, shader_stage& stage, const c
 		inputs.rt_array_lengths[simulator_pointer_bits(data.push_constants.data())][0] = data.push_constants.size();
 	}
 	inputs.entry_point_op_name = stage.name;
+	if (dispatch)
+	{
+		inputs.has_compute_num_workgroups = true;
+		inputs.compute_num_workgroups = { dispatch->groups.x, dispatch->groups.y, dispatch->groups.z };
+		inputs.base_workgroups = { dispatch->base.x, dispatch->base.y, dispatch->base.z };
+	}
 	inputs.specialization_constants = stage.specialization_data.empty() ? nullptr : stage.specialization_data.data();
 	if (!stage.specialization_data.empty() && stage.specialization_sources_valid)
 	{
@@ -796,7 +884,13 @@ static bool run_spirv(command_execution_data& data, shader_stage& stage, const c
 
 	if (results.full_dispatch_needed)
 	{
-		DLOG("SPIRV simulator requested full dispatch for shader %s", stage.name.c_str());
+		ABORT("SPIRV simulator requires unsupported full dispatch for shader %s (shader_module=%u, stage=%u)",
+			stage.name.c_str(), stage.shader_module_index, (unsigned)stage.stage);
+	}
+	if (results.read_side_pointer_coverage_incomplete)
+	{
+		ABORT("SPIRV simulator has incomplete read-side pointer coverage for shader %s (shader_module=%u, stage=%u); full dispatch or another coverage fallback is required and unsupported",
+			stage.name.c_str(), stage.shader_module_index, (unsigned)stage.stage);
 	}
 	if (results.aborted_long_loop)
 	{
@@ -809,7 +903,7 @@ static bool run_spirv(command_execution_data& data, shader_stage& stage, const c
 
 	std::vector<discovered_buffer_marking> discovered_markings;
 	merge_simulator_source_copies(simulator_ranges, memory_flag_tracker);
-	collect_simulator_physical_address_markings(simulator_ranges, results, discovered_markings);
+	collect_simulator_physical_address_markings(simulator_ranges, results, memory_flag_tracker, discovered_markings);
 	if (p__debug_level >= 1)
 	{
 		uint32_t descriptor_count = 0;
@@ -864,20 +958,20 @@ static bool map_device_address_range(const command_execution_data& data, VkDevic
 	trackedobject* obj = data.device_address_remapping.get_by_address(address);
 	if (!obj || obj->object_type != VK_OBJECT_TYPE_BUFFER)
 	{
-		DLOG("Ray tracing %s address 0x%llx is not a buffer", label, (unsigned long long)address);
+		DLOG("Simulator %s address 0x%llx is not a buffer", label, (unsigned long long)address);
 		return false;
 	}
 	trackedbuffer* buffer_data = static_cast<trackedbuffer*>(obj);
 	const uint64_t translated = data.device_address_remapping.translate_address(address);
 	if (translated == 0)
 	{
-		DLOG("Ray tracing %s address 0x%llx could not be remapped", label, (unsigned long long)address);
+		DLOG("Simulator %s address 0x%llx could not be remapped", label, (unsigned long long)address);
 		return false;
 	}
 	const VkDeviceSize offset = translated - buffer_data->device_address;
 	if (offset + size > buffer_data->size)
 	{
-		DLOG("Ray tracing %s out of bounds: offset=%llu size=%llu buffer=%llu", label, (unsigned long long)offset,
+		DLOG("Simulator %s out of bounds: offset=%llu size=%llu buffer=%llu", label, (unsigned long long)offset,
 			(unsigned long long)size, (unsigned long long)buffer_data->size);
 		return false;
 	}
@@ -1850,6 +1944,33 @@ bool execute_commands(command_execution_data& data)
 			}
 			break;
 		case VKCMDDISPATCH: // proxy for all compute commands
+		{
+			trackedcommand::compute_dispatch dispatch = c.dispatch;
+			if (dispatch.command == VKCMDDISPATCHINDIRECT)
+			{
+				const trackedbuffer& buffer = VkBuffer_index.at(dispatch.buffer_index);
+				if (dispatch.offset > buffer.size || sizeof(dispatch.groups) > buffer.size - dispatch.offset)
+				{
+					ABORT("Compute indirect dispatch arguments exceed buffer %u", dispatch.buffer_index);
+				}
+				suballoc_location loc = data.device_data.allocator->find_buffer_memory(dispatch.buffer_index);
+				assert(loc.mapped);
+				memcpy(&dispatch.groups, (const std::byte*)loc.mapped + dispatch.offset, sizeof(dispatch.groups));
+			}
+			else if (dispatch.command == VKCMDDISPATCHINDIRECT2KHR)
+			{
+				mapped_address_range arguments;
+				if (!map_device_address_range(data, dispatch.address, sizeof(dispatch.groups), arguments, "compute indirect dispatch"))
+				{
+					ABORT("Cannot resolve compute indirect dispatch arguments at 0x%llx", (unsigned long long)dispatch.address);
+				}
+				memcpy(&dispatch.groups, arguments.ptr, sizeof(dispatch.groups));
+			}
+			else if (dispatch.command != VKCMDDISPATCH && dispatch.command != VKCMDDISPATCHBASE)
+			{
+				ABORT("Compute dispatch command %u is unsupported by simulation", (unsigned)dispatch.command);
+			}
+			if (dispatch.groups.x == 0 || dispatch.groups.y == 0 || dispatch.groups.z == 0) break;
 			data.stats.execution_commands++;
 			if (compute_pipeline_bound != CONTAINER_INVALID_INDEX) // old style pipeline
 			{
@@ -1858,16 +1979,17 @@ bool execute_commands(command_execution_data& data)
 				assert(pipeline_data.shader_stages[0].stage == VK_SHADER_STAGE_COMPUTE_BIT);
 				pipeline_data.shader_stages[0].calls++;
 				run_spirv(data, pipeline_data.shader_stages[0], c.source,
-					VK_PIPELINE_BIND_POINT_COMPUTE, compute_pipeline_bound, false);
+					VK_PIPELINE_BIND_POINT_COMPUTE, compute_pipeline_bound, false, &dispatch);
 			}
 			else // shader objects
 			{
 				auto& shader_object_data = VkShaderEXT_index.at(shader_objects.at(VK_SHADER_STAGE_COMPUTE_BIT));
 				shader_object_data.stage.calls++;
 				run_spirv(data, shader_object_data.stage, c.source,
-					VK_PIPELINE_BIND_POINT_MAX_ENUM, shader_object_data.index, true);
+					VK_PIPELINE_BIND_POINT_MAX_ENUM, shader_object_data.index, true, &dispatch);
 			}
 			break;
+		}
 		case VKCMDDISPATCHDATAGRAPHARM:
 			data.stats.execution_commands++;
 			{

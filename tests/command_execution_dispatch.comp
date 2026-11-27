@@ -1,0 +1,13 @@
+#version 450
+#extension GL_ARB_gpu_shader_fp64 : require
+layout(local_size_x = 2, local_size_y = 3, local_size_z = 4) in;
+layout(set = 0, binding = 1, std430) buffer Output
+{
+	double value;
+} output_buffer;
+void main()
+{
+	output_buffer.value = double(gl_NumWorkGroups.x + 10 * gl_NumWorkGroups.y + 100 * gl_NumWorkGroups.z
+		+ 1000 * (gl_WorkGroupID.x + gl_WorkGroupID.y + gl_WorkGroupID.z)
+		+ 10000 * (gl_GlobalInvocationID.x + gl_GlobalInvocationID.y + gl_GlobalInvocationID.z));
+}
