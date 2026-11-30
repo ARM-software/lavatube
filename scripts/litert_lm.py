@@ -163,6 +163,7 @@ def write_header(funcs):
 		output.write("typedef int32_t LiteRtLmSpeculativeDecodingMode;\n")
 		output.write("typedef int32_t LiteRtLmTokenUnionType;\n")
 		output.write("typedef int32_t LiteRtLmActivationDataType;\n")
+		output.write("typedef int32_t LiteRtLmKvCacheType;\n")
 		output.write("typedef void (*LiteRtLmStreamCallback)(void*, const LiteRtLmStreamChunk*);\n")
 		output.write("#endif\n\n")
 

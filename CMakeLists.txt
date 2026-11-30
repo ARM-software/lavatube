@@ -128,6 +128,9 @@ message(STATUS "Configuring tracetooltests")
 set(NO_GLES 1)
 set(NO_CL 1)
 set(ENV{TOOLSTEST_SANITY} 1)
+if(IS_DIRECTORY "${LITERT_LM_LIBRARY}")
+    message(FATAL_ERROR "LITERT_LM_LIBRARY must name the library file, not a directory. Use -DLITERT_LM_LIBRARY=${LITERT_LM_LIBRARY}/liblitert-lm.so")
+endif()
 add_subdirectory(external/tracetooltests ${CMAKE_BINARY_DIR}/tracetooltests)
 
 # --- compression ---
