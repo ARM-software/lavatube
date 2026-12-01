@@ -39,9 +39,6 @@
 #include "system_log.h"
 #include "replay_entry.h"
 
-// Default for this app
-#define DEFAULT_SANDBOX_LEVEL 1
-
 static lava_reader replayer;
 static std::atomic<bool> done_var { false };
 static std::atomic<bool> replay_done { false };
@@ -1850,10 +1847,9 @@ static void service_client(service_client_state* state, int client_fd)
 	service_client_done(state);
 }
 
-static void service_listener(service_client_state* client_state)
+static void service_listener(service_client_state* client_state, int listen_fd)
 {
 	set_thread_name("replay-listener");
-	const int listen_fd = lava_tcp_listen(hostname, port);
 	ILOG("Remote control listening on %s:%d", hostname.c_str(), port);
 	while (!done_var.load(std::memory_order_acquire))
 	{
@@ -1930,8 +1926,6 @@ static void replay_thread(int thread_id)
 
 static void run_multithreaded()
 {
-	if (p__sandbox_level >= 3) sandbox_level_three();
-
 	for (unsigned i = 0; i < replayer.threads.size(); i++)
 	{
 		replayer.threads[i] = std::thread(replay_thread, i);
@@ -2241,6 +2235,36 @@ int lava_replay_main(int argc, char **argv)
 		printf("SKIP: input trace file does not exist or is not readable: %s\n", filename.c_str());
 		return 77;
 	}
+	if (wsi.empty()) wsi_initialize(nullptr);
+	else wsi_initialize(wsi.c_str());
+
+	int listen_fd = -1;
+	if (service)
+	{
+#ifdef __ANDROID__
+		FILE* service_log = fopen("lava-replay-service.log", "w+");
+#else
+		FILE* service_log = tmpfile();
+#endif
+		if (!service_log) DIE("Failed to create replay service log: %s", strerror(errno));
+		service_state.log_session = service_log_session_id();
+		service_state.replay_log.file = service_log;
+		service_state.system_collector.prepare(filename);
+		listen_fd = lava_tcp_listen(hostname, port);
+		service_state.system_log.file = service_state.system_collector.output();
+		replayer.cli_service.store(true, std::memory_order_release);
+		replayer.cli_pipeline_executable_stats_requested = true;
+		replayer.cli_memory_budget_requested = true;
+		replayer.cli_shader_instrumentation_requested = true;
+	}
+	if (p__sandbox_level >= 2) sandbox_level_two();
+	if (p__sandbox_level >= 3) sandbox_level_three();
+
+	if (service)
+	{
+		p__debug_destination = service_state.replay_log.file;
+		service_state.system_collector.start();
+	}
 	if (replayer.device_fault_report_requested)
 	{
 		replayer.aftermath_context = aftermath_initialize(filename.c_str());
@@ -2250,36 +2274,6 @@ int lava_replay_main(int argc, char **argv)
 			replayer.aftermath_register_marker_callback = aftermath_register_marker;
 		}
 	}
-	replayer.collect_trace_file_info(filename);
-
-	if (wsi.empty()) wsi_initialize(nullptr);
-	else wsi_initialize(wsi.c_str());
-
-	if (service)
-	{
-#ifdef __ANDROID__
-		FILE* service_log = fopen("lava-replay-service.log", "w+");
-#else
-		FILE* service_log = tmpfile();
-#endif
-		if (!service_log) DIE("Failed to create replay service log: %s", strerror(errno));
-		p__debug_destination = service_log;
-		service_state.log_session = service_log_session_id();
-		service_state.replay_log.file = service_log;
-		service_state.system_collector.start(filename);
-		service_state.system_log.file = service_state.system_collector.output();
-		replayer.cli_service.store(true, std::memory_order_release);
-		replayer.cli_pipeline_executable_stats_requested = true;
-		replayer.cli_memory_budget_requested = true;
-		replayer.cli_shader_instrumentation_requested = true;
-	}
-	replayer.collect_trace_file_info(filename);
-
-	if (wsi.empty()) wsi_initialize(nullptr);
-	else wsi_initialize(wsi.c_str());
-
-	if (p__sandbox_level >= 2) sandbox_level_two();
-
 	VkuVulkanLibrary library = vkuCreateWrapper();
 	replayer.set_frames(start, end);
 	replayer.set_screenshot_prefix(std::move(screenshot_prefix));
@@ -2295,7 +2289,7 @@ int lava_replay_main(int argc, char **argv)
 	if (service)
 	{
 		replayer.cli_thread.store(0, std::memory_order_release); // set currently probed thread, indicates active CLI operation
-		service_thread = std::thread(service_listener, &service_state);
+		service_thread = std::thread(service_listener, &service_state, listen_fd);
 		replayer.cli_running.wait(false);
 		if (service_stop_requested.load(std::memory_order_acquire))
 		{

@@ -26,9 +26,6 @@
 #include "lavatube.h"
 #include "sandbox.h"
 
-// Default for this app
-#define DEFAULT_SANDBOX_LEVEL 1
-
 static bool verbose = false;
 
 struct log_tail_options
@@ -370,9 +367,8 @@ static uint64_t log_cache_hash(const std::string& hostname, int port)
 	return value;
 }
 
-static bool prepare_log_cache_path(const std::string& hostname, int port, const std::string& stream, std::string& path)
+static int prepare_log_cache_directory(std::string& directory)
 {
-	std::string directory;
 	const char* runtime_directory = getenv("XDG_RUNTIME_DIR");
 	if (runtime_directory && runtime_directory[0] != '\0')
 	{
@@ -386,25 +382,30 @@ static bool prepare_log_cache_path(const std::string& hostname, int port, const 
 	if (mkdir(directory.c_str(), 0700) != 0 && errno != EEXIST)
 	{
 		fprintf(stderr, "ERROR failed to create log cache directory %s: %s\n", directory.c_str(), strerror(errno));
-		return false;
+		return -1;
 	}
 
+	const int directory_fd = open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	if (directory_fd < 0)
+	{
+		fprintf(stderr, "ERROR failed to open log cache directory %s: %s\n", directory.c_str(), strerror(errno));
+		return -1;
+	}
 	struct stat directory_status = {};
-	if (stat(directory.c_str(), &directory_status) != 0 || !S_ISDIR(directory_status.st_mode) || directory_status.st_uid != getuid())
+	if (fstat(directory_fd, &directory_status) != 0 || directory_status.st_uid != getuid())
 	{
 		fprintf(stderr, "ERROR log cache directory %s is not a private directory owned by this user\n", directory.c_str());
-		return false;
+		close(directory_fd);
+		return -1;
 	}
-	if ((directory_status.st_mode & 077) != 0 && chmod(directory.c_str(), 0700) != 0)
+	if ((directory_status.st_mode & 077) != 0 && fchmod(directory_fd, 0700) != 0)
 	{
 		fprintf(stderr, "ERROR failed to make log cache directory %s private: %s\n", directory.c_str(), strerror(errno));
-		return false;
+		close(directory_fd);
+		return -1;
 	}
 
-	char filename[40];
-	snprintf(filename, sizeof(filename), "/%016" PRIx64 ".%s", log_cache_hash(hostname, port), stream.c_str());
-	path = directory + filename;
-	return true;
+	return directory_fd;
 }
 
 static bool write_private_file(const std::string& path, const std::string& data)
@@ -714,8 +715,6 @@ int main(int argc, char **argv)
 		const uint16_t connect_port = (uint16_t)port;
 		sandbox_level_two(1, &connect_port);
 	}
-	if (p__sandbox_level >= 3) sandbox_level_three();
-
 	const bool log_stream = !command.empty() && (command[0] == "log" || command[0] == "syslog");
 	const bool log_update = log_stream && command.size() >= 2 && command[1] == "update";
 	const bool log_tail = log_stream && command.size() >= 2 && command[1] == "tail";
@@ -729,8 +728,15 @@ int main(int argc, char **argv)
 
 		log_tail_options options;
 		if (log_tail && !parse_log_tail_options(command, options)) return 1;
-		std::string cache_path;
-		if (!prepare_log_cache_path(hostname, port, command[0], cache_path)) return 1;
+		std::string cache_directory;
+		const int cache_dir_fd = prepare_log_cache_directory(cache_directory);
+		if (cache_dir_fd < 0) return 1;
+		if (p__sandbox_level >= 3) sandbox_level_three(cache_dir_fd);
+		close(cache_dir_fd);
+
+		char cache_filename[40];
+		snprintf(cache_filename, sizeof(cache_filename), "/%016" PRIx64 ".%s", log_cache_hash(hostname, port), command[0].c_str());
+		const std::string cache_path = cache_directory + cache_filename;
 
 		if (verbose) printf("Connecting to %s:%d\n", hostname.c_str(), port);
 		if (log_update || options.update)
@@ -745,6 +751,8 @@ int main(int argc, char **argv)
 		}
 		return tail_log_cache(cache_path, command[0], options) ? 0 : 1;
 	}
+
+	if (p__sandbox_level >= 3) sandbox_level_three();
 
 	if (command.size() == 4 && command[0] == "save" && command[1] == "buffer")
 	{

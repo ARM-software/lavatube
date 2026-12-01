@@ -29,11 +29,12 @@ protected:
 		if (unlikely(size > current_write - read_position))
 		{
 			if (fixed_buffer) ABORT("Attempt to read past fixed input buffer");
+			if (size > total_uncompressed - read_position) ABORT("Read exceeds declared stream size in %s", mFilename.c_str());
 			// Publish the position we need so the decompressor skips its throttle sleep while we're blocked.
 			needed_write_position.store(read_position + size, std::memory_order_release);
 			while (size > current_write - read_position)
 			{
-				assert(current_write + size < total_uncompressed);
+				if (current_write > 0 && current_write >= uncompressed_wanted) ABORT("Read exceeds decompressed data in %s", mFilename.c_str());
 
 				if (multithreaded_read) write_position.wait(current_write, std::memory_order_acquire);
 				else decompress_chunk();
@@ -225,8 +226,7 @@ public:
 
 private:
 	void decompressor(); // runs in separate thread, moves chunks from file to uncompressed chunks
-	void init(int fd, size_t uncompressed_size, size_t uncompressed_target);
-	void init_mapped(const packed& pf, size_t uncompressed_size, size_t uncompressed_target);
+	void init_stream(size_t uncompressed_size, size_t uncompressed_target);
 
 	bool multithreaded_read = true;
 	bool fixed_buffer = false;
@@ -260,7 +260,8 @@ private:
 	struct timespec stop_worker_cpu_usage = {};
 	std::atomic_bool worker_measurement_ready{ false };
 	/// Amount of memory mapped compressed data
-	uint64_t mapped_size = 0;
+	size_t mapped_size = 0;
+	size_t uncompressed_mapping_size = 0;
 	uint64_t total_compressed_stream = 0;
 	/// Checkpoint position - from where we have last started reading, but need to preserve data from. Only updated from main thread.
 	uint64_t checkpoint_position = 0;

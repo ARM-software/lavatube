@@ -144,7 +144,7 @@ def main():
 	if args.external:
 		host, port_str = args.external.split(':')
 		port = int(port_str)
-		with tempfile.TemporaryDirectory() as output_dir:
+		with tempfile.TemporaryDirectory(dir=os.getcwd()) as output_dir:
 			goto = run_cli(cli_path, host, port, 'goto', '0', 'vkDeviceWaitIdle')
 			if goto.returncode != 0 or 'name=vkDeviceWaitIdle ' not in goto.stdout:
 				raise RuntimeError('failed to reach buffer checkpoint: stdout=%r stderr=%r' % (goto.stdout, goto.stderr))
@@ -178,7 +178,7 @@ def main():
 			android_cmd.extend(['--apk', args.apk])
 		android_cmd.append(trace_path)
 
-		with tempfile.TemporaryDirectory() as output_dir:
+		with tempfile.TemporaryDirectory(dir=os.getcwd()) as output_dir:
 			service_res = subprocess.run(android_cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 			if service_res.returncode != 0:
 				raise RuntimeError('Android service startup failed:\n' + service_res.stdout)
@@ -222,7 +222,7 @@ def main():
 
 	# Desktop execution
 	replay_path = args.replay_path
-	with tempfile.NamedTemporaryFile() as log_file, tempfile.TemporaryDirectory() as output_dir:
+	with tempfile.NamedTemporaryFile() as log_file, tempfile.TemporaryDirectory(dir=os.getcwd()) as output_dir:
 		replay_environment = dict(os.environ)
 		replay_environment['LAVATUBE_CLI_STAGING_CHUNK_SIZE'] = str(args.staging_chunk)
 		replay = subprocess.Popen(

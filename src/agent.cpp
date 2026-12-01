@@ -12,8 +12,6 @@
 #include "sandbox.h"
 #include "util.h"
 
-#define DEFAULT_SANDBOX_LEVEL 3
-
 static void agent_usage()
 {
 	printf("lava-agent %d.%d.%d-" RELTYPE " command line options\n", LAVATUBE_VERSION_MAJOR, LAVATUBE_VERSION_MINOR, LAVATUBE_VERSION_PATCH);

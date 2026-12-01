@@ -13,9 +13,6 @@
 #include "lavatube.h"
 #include "sandbox.h"
 
-// Default for this app
-#define DEFAULT_SANDBOX_LEVEL 1
-
 static bool verbose = false;
 
 static bool valid_reasoning_effort(const std::string& value)

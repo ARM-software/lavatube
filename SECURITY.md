@@ -40,19 +40,26 @@ this entire surface entrypoint by entrypoint, lavatube is
 experimenting with a sandbox to reduce what can be gained by such an
 attack.
 
-This sandbox is composed of four levels:
+Tools that support sandboxing default to level 3. The sandbox has four levels:
 
 * Zero - sandbox disabled.
 * One - ability of getting root privileges removed.
-* Two - network and file execution privileges removed. Individual tools may
-  retain outgoing TCP access to explicitly allowlisted destination ports.
-* Three - file system write privileges removed except to current
-  working directory and directories underneath it.
+* Two - Landlock denies new TCP binds and outgoing TCP connects, with
+  per-tool exceptions for outgoing destination ports. This level also denies
+  file execution and creation of device nodes, FIFOs, and pathname sockets.
+  It requires Landlock ABI 4 or later and build headers with TCP support.
+* Three - Landlock also restricts file and directory creation, removal, and
+  opening files for writes to the current working directory and its descendants.
+  Truncation is confined to that same tree and requires Landlock ABI 3 or later.
+  The policy allows write opens under `/dev` for device access and preserves
+  access through descriptors opened before confinement. The `lava-cli log`
+  and `lava-cli syslog` commands can also create, write, and truncate files
+  in their private log cache directory.
 
-The first level is entered on program startup, the second after
-parsing command line arguments, and the third just before parsing
-the trace file. This allows us to gradually drop privileges as
-as they are no longer needed.
+The first level is entered on program startup. Replay and trace inspection
+apply the requested Landlock levels before opening the trace and starting
+their workers. Replay prepares its display connection, service listener, and
+external journal follower first.
 
 However, Vulkan layers are also affected by these capability changes,
 so validation layers, screenshot layers, and performance tools might

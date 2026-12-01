@@ -14,10 +14,10 @@ Features
 * Focus on performance and generating stable, portable traces, sacrificing exact reproduction.
 * Autogenerates nearly all its code with support for tracing nearly all functions and extensions.
   Replay support may however vary.
+* Focus on security through sandboxing.
 * Detects many unused features and removes erroneous enablement of them from the trace.
 * Blackhole replay where no work is actually submitted to the GPU.
 * Noscreen replay where we run any content without creating a window surface or displaying anything.
-* Implements the experimental [Common Benchmark Standard](external/tracetooltests/doc/BenchmarkingStandard.md)
 * Uses API usage analysis rather than a page guard to detect host-side changes (this was a mistake that
   needs to be undone).
 * Aims to reproduce similar performance workload from capture to replay, not exactly identical behaviour.
@@ -240,11 +240,10 @@ When tracing, the following files will be created in a separate directory:
 Replay security
 ===============
 
-You can set the environment variable `LAVATUBE_SANDBOX_LEVEL` to set your desired
-level of security paranoia. Levels are zero to three, from lowest to highest
-security, where zero means the security sandbox is completely turned off. High
-levels may interfere with other tools or layers. The security level may also be
-modified with a command line option, but this cannot set the level to zero.
+Tools that support `--sandbox` default to level 3. Levels range from 0 (disabled)
+to 3 (strictest). Set `LAVATUBE_SANDBOX_LEVEL` to choose a level from 0 to 3,
+or use `--sandbox` to choose a level from 1 to 3. Levels 2 and 3 require
+Landlock ABI 4 or later and builds with Landlock TCP support.
 
 Also see our [SECURITY.md](SECURITY.md).
 

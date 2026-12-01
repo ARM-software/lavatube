@@ -17,9 +17,6 @@
 #include "sandbox.h"
 #include "util.h"
 
-// Default for this app
-#define DEFAULT_SANDBOX_LEVEL 3
-
 struct fast_frame_boundary
 {
 	uint64_t position = 0;

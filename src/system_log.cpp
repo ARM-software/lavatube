@@ -216,16 +216,21 @@ bool system_log_collector::spawn_follower(const std::vector<std::string>& source
 	mStdoutFd = output_pipe[0];
 	mStderrFd = error_pipe[0];
 	mStatus.store(collector_status::starting, std::memory_order_release);
+	return true;
+}
+
+void system_log_collector::start()
+{
+	if (mStatus.load(std::memory_order_acquire) != collector_status::starting || mThread.joinable()) return;
 	mThread = std::thread(&system_log_collector::reader_main, this);
 
 	for (unsigned i = 0; i < 50 && mStatus.load(std::memory_order_acquire) == collector_status::starting; i++)
 	{
 		std::this_thread::sleep_for(std::chrono::milliseconds(10));
 	}
-	return mStatus.load(std::memory_order_acquire) == collector_status::ready;
 }
 
-bool system_log_collector::start(const std::string& trace_filename)
+bool system_log_collector::prepare(const std::string& trace_filename)
 {
 	if (mStatus.load(std::memory_order_acquire) != collector_status::stopped) return false;
 	mOutput = tmpfile();
@@ -419,12 +424,13 @@ void system_log_collector::reader_main()
 
 void system_log_collector::stop()
 {
-	if (mThread.joinable())
+	mStopRequested.store(true, std::memory_order_release);
+	const pid_t pid = mPid.load(std::memory_order_acquire);
+	if (pid >= 0) kill(pid, SIGTERM);
+	if (mThread.joinable()) mThread.join();
+	else if (pid >= 0)
 	{
-		mStopRequested.store(true, std::memory_order_release);
-		const pid_t pid = mPid.load(std::memory_order_acquire);
-		if (pid >= 0) kill(pid, SIGTERM);
-		mThread.join();
+		while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {}
 	}
 	if (mStdoutFd >= 0) close(mStdoutFd);
 	if (mStderrFd >= 0) close(mStderrFd);
@@ -453,13 +459,14 @@ bool system_log_collector::spawn_follower(const std::vector<std::string>&, const
 	return false;
 }
 
-bool system_log_collector::start(const std::string&)
+bool system_log_collector::prepare(const std::string&)
 {
 	mError = "system-log collection is not implemented on Android";
 	mStatus.store(collector_status::failed, std::memory_order_release);
 	return false;
 }
 
+void system_log_collector::start() {}
 void system_log_collector::reader_main() {}
 void system_log_collector::read_pipe(int&, bool) {}
 bool system_log_collector::append_output_lines() { return false; }

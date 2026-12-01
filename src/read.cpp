@@ -1248,7 +1248,8 @@ void lava_reader::init(const std::string& path)
 	for (int thread_id = 0; thread_id < num_threads; thread_id++)
 	{
 		Json::Value frameinfo = packed_json("frames_" + _to_string(thread_id) + ".json", path);
-		const size_t uncompressed_size = frameinfo["uncompressed_size"].asUInt64();
+		const uint64_t uncompressed_size = frameinfo["uncompressed_size"].asUInt64();
+		if (uncompressed_size > SIZE_MAX) ABORT("Trace thread %d exceeds the supported stream size", thread_id);
 		size_t uncompressed_target = uncompressed_size;
 		if (frameinfo.isMember("frames") && mEnd > 0)
 		{

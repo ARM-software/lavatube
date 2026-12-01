@@ -16,9 +16,6 @@
 #include "sandbox.h"
 #include "util_auto.h"
 
-// Default for this app
-#define DEFAULT_SANDBOX_LEVEL 3
-
 static bool verbose = false;
 
 void usage()
@@ -118,7 +115,6 @@ static bool isolated_packet_selected(const lava_reader& replayer, const lava_fil
 
 static void replay_thread(lava_reader* replayer, int thread_id)
 {
-	if (p__sandbox_level >= 3) sandbox_level_three();
 	lava_file_reader& t = replayer->file_reader(thread_id);
 	t.bind_runner_thread();
 	t.bind_trace_thread_name();
@@ -268,6 +264,9 @@ int main(int argc, char **argv)
 	if (isolated && print_selectors.empty()) DIE("--isolated requires --select");
 	if (isolated && add_checksums) DIE("--add-checksums is not available with --isolated");
 
+	if (p__sandbox_level >= 2) sandbox_level_two();
+	if (p__sandbox_level >= 3) sandbox_level_three();
+
 	if (print_thread_index != UINT32_MAX || !print_selectors.empty())
 	{
 		Json::Value meta = packed_json("metadata.json", filename_input);
@@ -288,8 +287,6 @@ int main(int argc, char **argv)
 			}
 		}
 	}
-
-	if (p__sandbox_level >= 2) sandbox_level_two();
 
 	lava_reader replayer;
 	replayer.run_type = isolated ? reader_run_type::isolated : reader_run_type::stateful;

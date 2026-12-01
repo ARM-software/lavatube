@@ -15,9 +15,6 @@
 #include "write.h"
 #include "write_auto.h"
 
-// Default for this app
-#define DEFAULT_SANDBOX_LEVEL 1
-
 using gfxrecon::decode::VulkanApiCallReader;
 using gfxrecon::decode::VulkanNativeCallContext;
 using gfxrecon::decode::VulkanNativeCallbackEntry;

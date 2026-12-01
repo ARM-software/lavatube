@@ -28,9 +28,6 @@
 #include "datatable.h"
 #include "tracetooltests/tostring.h"
 
-// Default for this app
-#define DEFAULT_SANDBOX_LEVEL 1
-
 #pragma GCC diagnostic ignored "-Wunused-variable"
 
 extern lava::mutex sync_mutex;
@@ -1799,7 +1796,6 @@ static uint32_t translate_output_packet(output_packet_mapping& packet_mapping, u
 
 static void replay_thread(lava_reader* replayer, int thread_id, output_packet_mapping* packet_mapping)
 {
-	if (p__sandbox_level >= 3) sandbox_level_three();
 	lava_file_reader& t = replayer->file_reader(thread_id);
 	t.bind_runner_thread();
 	t.bind_trace_thread_name();
@@ -2311,6 +2307,7 @@ int main(int argc, char **argv)
 	}
 
 	if (p__sandbox_level >= 2) sandbox_level_two();
+	if (p__sandbox_level >= 3) sandbox_level_three();
 
 	std::vector<address_rewrite> output_rewrites;
 

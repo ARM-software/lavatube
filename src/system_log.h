@@ -17,7 +17,8 @@ public:
 	system_log_collector();
 	~system_log_collector();
 
-	bool start(const std::string& trace_filename);
+	bool prepare(const std::string& trace_filename);
+	void start();
 	void stop();
 	FILE* output() const { return mOutput; }
 	bool available(std::string& warning, std::string& error) const;

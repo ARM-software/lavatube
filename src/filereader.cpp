@@ -4,82 +4,48 @@
 #include <sys/mman.h>
 #include <fcntl.h>
 #include <lz4.h>
+#include <limits.h>
 
 #include "util.h"
 #include "filereader.h"
 #include "density/src/density_api.h"
 
-void file_reader::init(int fd, size_t uncompressed_size, size_t uncompressed_target)
+void file_reader::init_stream(size_t uncompressed_size, size_t uncompressed_target)
 {
-	if (total_left == 0) ABORT("Input file \"%s\" is empty!", mFilename.c_str());
-
-	const off_t offset = lseek(fd, 0, SEEK_CUR);
-	const off_t pa_offset = offset & page_mask(); // must be page-aligned
-	mapped_size = total_left + offset - pa_offset; // adjust for the page-alignment above
-
-	fstart = (char*)mmap(nullptr, mapped_size, PROT_READ, MAP_PRIVATE, fd, pa_offset);
-	compressed_data = fstart + offset - pa_offset;
-	assert(uncompressed_size > 0);
+	if (total_left == 0) ABORT("Input file \"%s\" is empty", mFilename.c_str());
+	if (uncompressed_size == 0 || uncompressed_target > uncompressed_size)
+	{
+		ABORT("Invalid uncompressed stream size for %s", mFilename.c_str());
+	}
 	total_uncompressed = uncompressed_size;
 	uncompressed_wanted = uncompressed_target;
 
-	// Check if we start with a magic word, if so the stream contains versioned metadata.
-	const char* magic_word = "LAVABIN";
-	if (memcmp(compressed_data, magic_word, strlen(magic_word)) == 0)
+	// A versioned stream begins with a magic word followed by 32 bytes of metadata.
+	constexpr char magic_word[] = "LAVABIN";
+	constexpr size_t magic_size = sizeof(magic_word) - 1;
+	constexpr size_t header_size = magic_size + 32;
+	if (total_left >= magic_size && memcmp(compressed_data, magic_word, magic_size) == 0)
 	{
-		compressed_data += strlen(magic_word);
-		const uint8_t version = (uint8_t)compressed_data[0];
-		stream_version = version;
-		compression_algorithm = compressed_data[1];
-		assert(compression_algorithm == LAVATUBE_COMPRESSION_DENSITY || compression_algorithm == LAVATUBE_COMPRESSION_LZ4 || compression_algorithm == LAVATUBE_COMPRESSION_UNCOMPRESSED);
-		const size_t header_bytes = strlen(magic_word) + 32;
-		assert(total_left >= header_bytes);
-		compressed_data += 32; // the rest is reserved space
-		total_left -= header_bytes;
+		if (total_left < header_size) ABORT("Incomplete stream header in %s", mFilename.c_str());
+		stream_version = (uint8_t)compressed_data[magic_size];
+		compression_algorithm = (uint8_t)compressed_data[magic_size + 1];
+		if (compression_algorithm != LAVATUBE_COMPRESSION_DENSITY && compression_algorithm != LAVATUBE_COMPRESSION_LZ4
+		    && compression_algorithm != LAVATUBE_COMPRESSION_UNCOMPRESSED)
+		{
+			ABORT("Unsupported compression algorithm %d in %s", compression_algorithm, mFilename.c_str());
+		}
+		compressed_data += header_size;
+		total_left -= header_size;
 	}
 	compressed_stream_start = compressed_data;
 	total_compressed_stream = total_left;
 	madvise(fstart, mapped_size, MADV_SEQUENTIAL);
 
-	const uint64_t padded_size = (compression_algorithm == LAVATUBE_COMPRESSION_DENSITY) ? density_decompress_safe_size(uncompressed_size) : uncompressed_size;
-	uncompressed_data = (char*)mmap(nullptr, padded_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-
-	done_decompressing = false;
-	decompressor_thread = std::thread(&file_reader::decompressor, this);
-}
-
-void file_reader::init_mapped(const packed& pf, size_t uncompressed_size, size_t uncompressed_target)
-{
-	if (total_left == 0) ABORT("Input file \"%s\" is empty!", mFilename.c_str());
-
-	assert(pf.zip_handle);
-	assert(pf.zip_mapping.data);
-	fstart = (char*)pf.zip_mapping.map_base;
-	compressed_data = (char*)pf.zip_mapping.data;
-	mapped_size = pf.zip_mapping.map_length;
-	assert(uncompressed_size > 0);
-	total_uncompressed = uncompressed_size;
-	uncompressed_wanted = uncompressed_target;
-
-	const char* magic_word = "LAVABIN";
-	if (memcmp(compressed_data, magic_word, strlen(magic_word)) == 0)
-	{
-		compressed_data += strlen(magic_word);
-		const uint8_t version = (uint8_t)compressed_data[0];
-		stream_version = version;
-		compression_algorithm = compressed_data[1];
-		assert(compression_algorithm == LAVATUBE_COMPRESSION_DENSITY || compression_algorithm == LAVATUBE_COMPRESSION_LZ4 || compression_algorithm == LAVATUBE_COMPRESSION_UNCOMPRESSED);
-		const size_t header_bytes = strlen(magic_word) + 32;
-		assert(total_left >= header_bytes);
-		compressed_data += 32;
-		total_left -= header_bytes;
-	}
-	compressed_stream_start = compressed_data;
-	total_compressed_stream = total_left;
-	madvise(fstart, mapped_size, MADV_SEQUENTIAL);
-
-	const uint64_t padded_size = (compression_algorithm == LAVATUBE_COMPRESSION_DENSITY) ? density_decompress_safe_size(uncompressed_size) : uncompressed_size;
-	uncompressed_data = (char*)mmap(nullptr, padded_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	const size_t padding = compression_algorithm == LAVATUBE_COMPRESSION_DENSITY ? density_decompress_safe_size(0) : 0;
+	if (uncompressed_size > SIZE_MAX - padding) ABORT("Uncompressed mapping too large for %s", mFilename.c_str());
+	uncompressed_mapping_size = uncompressed_size + padding;
+	uncompressed_data = (char*)mmap(nullptr, uncompressed_mapping_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (uncompressed_data == MAP_FAILED) ABORT("Failed to map decompression buffer for %s: %s", mFilename.c_str(), strerror(errno));
 
 	done_decompressing = false;
 	decompressor_thread = std::thread(&file_reader::decompressor, this);
@@ -92,9 +58,13 @@ file_reader::file_reader(const std::string& filename, unsigned mytid, size_t unc
 	if (fd == -1) ABORT("Cannot open \"%s\": %s", filename.c_str(), strerror(errno));
 	struct stat64 st;
 	if (fstat64(fd, &st) == -1) ABORT("Failed to stat %s: %s", filename.c_str(), strerror(errno));
-	total_left = st.st_size;
-	init(fd, uncompressed_size, uncompressed_target);
+	if (st.st_size <= 0 || (uint64_t)st.st_size > SIZE_MAX) ABORT("Invalid size for input file %s", filename.c_str());
+	total_left = mapped_size = st.st_size;
+	fstart = (char*)mmap(nullptr, mapped_size, PROT_READ, MAP_PRIVATE, fd, 0);
+	if (fstart == MAP_FAILED) ABORT("Failed to map input file %s: %s", filename.c_str(), strerror(errno));
 	close(fd);
+	compressed_data = fstart;
+	init_stream(uncompressed_size, uncompressed_target);
 	(void)tid; // silence compiler
 	DLOG("%s opened for reading (size %lu) and decompressor thread %u launched!", filename.c_str(), (unsigned long)total_left, tid);
 }
@@ -103,10 +73,22 @@ file_reader::file_reader(packed pf, unsigned mytid, size_t uncompressed_size, si
 	: preload_activated(preload_active), tid(mytid), mFilename(pf.inside)
 {
 	total_left = pf.filesize;
-	assert(pf.zip_handle);
 	zip_handle = pf.zip_handle;
 	zip_mapping = pf.zip_mapping;
-	init_mapped(pf, uncompressed_size, uncompressed_target);
+	if (!zip_handle || !zip_mapping.map_base || zip_mapping.map_base == MAP_FAILED
+	    || !zip_mapping.data || zip_mapping.data == MAP_FAILED)
+	{
+		ABORT("Invalid archive mapping for %s in %s", pf.inside.c_str(), pf.pack.c_str());
+	}
+	fstart = (char*)zip_mapping.map_base;
+	compressed_data = (char*)zip_mapping.data;
+	mapped_size = zip_mapping.map_length;
+	const uintptr_t offset = (uintptr_t)compressed_data - (uintptr_t)fstart;
+	if (offset > mapped_size || total_left > mapped_size - offset)
+	{
+		ABORT("Archive entry %s exceeds its input mapping", mFilename.c_str());
+	}
+	init_stream(uncompressed_size, uncompressed_target);
 	DLOG("%u : %s opened for reading from inside %s (size %lu) and decompressor thread launched!", tid, pf.inside.c_str(), pf.pack.c_str(), (unsigned long)pf.filesize);
 }
 
@@ -183,37 +165,51 @@ file_reader::~file_reader()
 		zipc_close(zip_handle);
 	}
 	else munmap(fstart, mapped_size);
-	const uint64_t padded_size = (compression_algorithm == LAVATUBE_COMPRESSION_DENSITY) ? density_decompress_safe_size(total_uncompressed) : total_uncompressed;
-	munmap(uncompressed_data, padded_size);
+	munmap(uncompressed_data, uncompressed_mapping_size);
 }
 
 /// Only call this from the decompressor thread (or main thread if not using multi-threaded file reading).
 void file_reader::decompress_chunk()
 {
-	const uint64_t *header = (const uint64_t*)compressed_data;
+	uint64_t header[2];
+	if (total_left < sizeof(header)) ABORT("Incomplete chunk header in %s", mFilename.c_str());
+	memcpy(header, compressed_data, sizeof(header));
 	const uint64_t compressed_size = header[0];
 	const uint64_t uncompressed_size = header[1];
-	const uint64_t header_size = sizeof(uint64_t) * 2;
-	compressed_data += header_size;
-	assert(compressed_size <= total_left);
-	uint8_t* destination = (uint8_t*)uncompressed_data + write_position.load(std::memory_order_relaxed);
-	assert(uncompressed_data + total_uncompressed >= (char*)destination + uncompressed_size);
+	compressed_data += sizeof(header);
+	total_left -= sizeof(header);
+	if (compressed_size == 0 || compressed_size > total_left) ABORT("Invalid chunk payload size in %s", mFilename.c_str());
+
+	const uint64_t position = write_position.load(std::memory_order_relaxed);
+	if (uncompressed_size == 0 || position > total_uncompressed || uncompressed_size > total_uncompressed - position)
+	{
+		ABORT("Invalid chunk output size in %s", mFilename.c_str());
+	}
+	if (compressed_size == total_left && uncompressed_size != total_uncompressed - position)
+	{
+		ABORT("Chunk stream in %s ends before its declared uncompressed size", mFilename.c_str());
+	}
+	char* destination = uncompressed_data + position;
 	if (compression_algorithm == LAVATUBE_COMPRESSION_DENSITY)
 	{
+		// The mapping includes the extra space required by Density.
 		const uint64_t estimated_size = density_decompress_safe_size(uncompressed_size);
-		assert(uncompressed_data + density_decompress_safe_size(total_uncompressed) >= (char*)destination + estimated_size);
-		density_processing_result result = density_decompress((const uint8_t*)compressed_data, compressed_size, destination, estimated_size);
-		if (result.state != DENSITY_STATE_OK) ABORT("Failed to decompress infile - aborting");
+		density_processing_result result = density_decompress((const uint8_t*)compressed_data, compressed_size,
+		                                                     (uint8_t*)destination, estimated_size);
+		if (result.state != DENSITY_STATE_OK || result.bytesWritten != uncompressed_size)
+		{
+			ABORT("Failed to decompress Density chunk in %s", mFilename.c_str());
+		}
 	}
 	else if (compression_algorithm == LAVATUBE_COMPRESSION_LZ4)
 	{
-		int result = LZ4_decompress_safe(compressed_data, (char*)destination, compressed_size, uncompressed_size);
-		if (result < 0) ABORT("Failed to decompress infile - aborting read thread");
-		if ((uint64_t)result != uncompressed_size) ABORT("Failed to decompress the full chunk in infile - aborting read thread");
+		if (compressed_size > INT_MAX || uncompressed_size > INT_MAX) ABORT("LZ4 chunk too large in %s", mFilename.c_str());
+		const int result = LZ4_decompress_safe(compressed_data, destination, (int)compressed_size, (int)uncompressed_size);
+		if (result != (int)uncompressed_size) ABORT("Failed to decompress LZ4 chunk in %s", mFilename.c_str());
 	}
-	else // uncompressed
+	else
 	{
-		assert(compression_algorithm == LAVATUBE_COMPRESSION_UNCOMPRESSED);
+		if (compressed_size != uncompressed_size) ABORT("Mismatched uncompressed chunk sizes in %s", mFilename.c_str());
 		memcpy(destination, compressed_data, uncompressed_size);
 	}
 	compressed_data += compressed_size;
@@ -221,7 +217,7 @@ void file_reader::decompress_chunk()
 	write_position.fetch_add(uncompressed_size, std::memory_order_release);
 	write_position.notify_one();
 	last_chunk_uncompressed_size = uncompressed_size;
-	total_left -= compressed_size + header_size;
+	total_left -= compressed_size;
 	uncompressed_bytes += uncompressed_size;
 	release_compressed_pages();
 	if (total_left == 0 || write_position >= uncompressed_wanted) done_decompressing = true;  // all done!
