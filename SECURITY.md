@@ -18,9 +18,9 @@ Security concerns
 -----------------
 
 There are two usage patterns for this software: Capture and replay
-(replay including here post-processing or inspect).
+(replay including here post-processing or trace inspection).
 
-This software has no privileges that the captured app does not
+The capture library has no privileges that the captured app does not
 already have during capture, so there is nothing to be gained from
 securing it.
 

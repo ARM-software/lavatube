@@ -173,63 +173,30 @@ bool pack_directory(const std::string& pack, const std::string& directory, bool 
 bool unpack_directory(const std::string& pack, const std::string& directory)
 {
 	int r = mkdir(directory.c_str(), 0777);
-	if (r == -1 && errno != EEXIST) ELOG("Could not create \"%s\": %s", directory.c_str(), strerror(errno));
+	if (r == -1 && errno != EEXIST) FAIL("Could not create \"%s\": %s", directory.c_str(), strerror(errno));
+	const int directory_fd = open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	if (directory_fd == -1) FAIL("Could not open directory \"%s\": %s", directory.c_str(), strerror(errno));
 	const std::vector<std::string> files = zipc_files(pack);
 	enum zipc_status status = ZIPC_SUCCESS;
 	zipc* archive = zipc_open(pack.c_str(), "r", &status);
-	if (!archive) FAIL("Cannot open zip file \"%s\": %s", pack.c_str(), zipc_strerror(status));
-	std::vector<char> buffer(1024 * 1024);
+	if (!archive)
+	{
+		close(directory_fd);
+		FAIL("Cannot open zip file \"%s\": %s", pack.c_str(), zipc_strerror(status));
+	}
 	for (const std::string& name : files)
 	{
-		uint64_t size = 0;
-		status = zipc_filesize(archive, name.c_str(), &size);
+		status = zipc_extract_file_at(archive, name, directory_fd);
 		if (status != ZIPC_SUCCESS)
 		{
 			zipc_close(archive);
-			FAIL("Failed to stat \"%s\" inside \"%s\": %s", name.c_str(), pack.c_str(), zipc_strerror(status));
+			close(directory_fd);
+			FAIL("Failed to extract \"%s\" inside \"%s\" to \"%s\": %s", name.c_str(), pack.c_str(), directory.c_str(), zipc_strerror(status));
 		}
-		std::string target = directory + "/" + name;
-		int flags = O_CREAT | O_TRUNC | O_WRONLY | default_file_flags;
-		int fd = openat(AT_FDCWD, target.c_str(), flags, 0664);
-		if (fd == -1)
-		{
-			zipc_close(archive);
-			FAIL("Failed to open \"%s\": %s", target.c_str(), strerror(errno));
-		}
-		zipc_mapping mapping = zipc_map_read(archive, name.c_str(), &status);
-		if (!mapping.data)
-		{
-			close(fd);
-			zipc_close(archive);
-			FAIL("Failed to read \"%s\" inside \"%s\": %s", name.c_str(), pack.c_str(), zipc_strerror(status));
-		}
-		uint64_t remaining = size;
-		const char* ptr = static_cast<const char*>(mapping.data);
-		while (remaining > 0)
-		{
-			const size_t chunk = std::min<uint64_t>(buffer.size(), remaining);
-			memcpy(buffer.data(), ptr, chunk);
-			ptr += chunk;
-			size_t written = 0;
-			while (written < chunk)
-			{
-				const ssize_t res = write(fd, buffer.data() + written, chunk - written);
-				if (res == -1 && errno == EINTR) continue;
-				if (res <= 0)
-				{
-					zipc_unmap_read(archive, mapping);
-					close(fd);
-					zipc_close(archive);
-					FAIL("Failed to write \"%s\": %s", target.c_str(), strerror(errno));
-				}
-				written += res;
-			}
-			remaining -= chunk;
-		}
-		zipc_unmap_read(archive, mapping);
-		r = close(fd);
-		assert(r != -1);
 	}
-	zipc_close(archive);
+	status = zipc_close(archive);
+	r = close(directory_fd);
+	if (status != ZIPC_SUCCESS) FAIL("Failed to close \"%s\": %s", pack.c_str(), zipc_strerror(status));
+	if (r == -1) FAIL("Failed to close directory \"%s\": %s", directory.c_str(), strerror(errno));
 	return true;
 }
