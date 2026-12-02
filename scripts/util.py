@@ -517,6 +517,16 @@ class parameter(spec.base_parameter):
 			z.do('memset(pData_backing, 0, %s);' % varname)
 			z.do('pData = pData_backing;')
 			z.brace_end()
+		elif self.funcname == 'VkShaderCreateInfoEXT' and self.name == 'pCode':
+			# Align for both SPIR-V (4 bytes) and implementation binaries (16 bytes).
+			z.do('if (codeSize > 0)')
+			z.brace_begin()
+			z.do('uint8_t* pCode_backing = reader.pool.allocate_aligned<uint8_t>(codeSize, 16);')
+			z.do('if (!pCode_backing) ABORT("Failed to allocate shader code");')
+			z.do('reader.read_array(pCode_backing, codeSize);')
+			z.do('%s = pCode_backing;' % varname)
+			z.brace_end()
+			z.do('else %s = nullptr;' % varname)
 		elif self.name == 'pHostPointer':
 			if self.funcname in ['VkMemoryToImageCopy', 'VkImageToMemoryCopy']:
 				tmp_uuint64t = z.tmp('uint64_t')
