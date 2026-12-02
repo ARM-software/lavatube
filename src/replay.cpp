@@ -225,6 +225,7 @@ static bool cli_all_threads_quiescent()
 
 static std::string cli_wait_idle_devices()
 {
+	if (replayer.abort_requested()) return "DEVICE_LOST\n";
 	for (uint32_t i = 0; i < VkDevice_index.size(); i++)
 	{
 		trackeddevice& device_data = VkDevice_index.at(i);
@@ -991,6 +992,8 @@ void usage()
 	printf("-s/--sandbox level     Set security sandbox level (from 1 to 3, with 3 the most strict, default %d)\n", (int)DEFAULT_SANDBOX_LEVEL);
 	printf("--skip-remove-unused   Do not attempt to cleverly remove unused features and extensions\n");
 	printf("--device-fault-report  Track more data for device fault diagnosis\n");
+	printf("--require-device-fault Exit 77 if the replay device lacks Vulkan device fault reporting\n");
+	printf("Batch replay exits with status 2 on device loss.\n");
 	printf("Service specific options:\n");
 	printf("--service              Turn replay into a provided service listening on a network port\n");
 	printf("-P/--port PORT         Port number (default %d)\n", (int)p__port);
@@ -2134,6 +2137,10 @@ int lava_replay_main(int argc, char **argv)
 		{
 			replayer.device_fault_report_requested = true;
 		}
+		else if (match(argv[i], nullptr, "--require-device-fault", remaining))
+		{
+			replayer.require_device_fault = true;
+		}
 		else if (match(argv[i], "-B", "--blackhole", remaining))
 		{
 			p__blackhole = 1;
@@ -2305,7 +2312,8 @@ int lava_replay_main(int argc, char **argv)
 	}
 
 	run_multithreaded();
-	if (!service_stop_requested.load(std::memory_order_acquire)) replay_instrumentation_cleanup_all();
+	const bool aborted = replayer.abort_requested();
+	if (!aborted && !service_stop_requested.load(std::memory_order_acquire)) replay_instrumentation_cleanup_all();
 	if (service)
 	{
 		replay_done.store(true, std::memory_order_release);
@@ -2319,11 +2327,13 @@ int lava_replay_main(int argc, char **argv)
 	replayer.destroy_screenshot_resources();
 	replayer.finalize();
 	if (p__custom_allocator) allocators_print(stdout);
-	if (!replayer.cleanup_after_stop()) cleanup_xcb_wsi_objects();
+	if (!aborted && !replayer.cleanup_after_stop()) cleanup_xcb_wsi_objects();
 	vkuDestroyWrapper(library);
 	aftermath_shutdown(replayer.aftermath_context);
 	replayer.aftermath_context = nullptr;
 	wsi_shutdown();
 	close_debug_destination();
+	// Keep the CLI service exit convention while giving batch callers a distinct device-loss outcome.
+	if (aborted) return service ? EXIT_FAILURE : 2;
 	return replayer.exit_status;
 }

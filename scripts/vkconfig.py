@@ -89,7 +89,6 @@ functions_noop = [
 	'vkCmdPushDescriptorSetWithTemplate2KHR', 'vkCmdPushDescriptorSetWithTemplate2',
 	'vkGetPipelinePropertiesEXT', 'vkGetBufferOpaqueCaptureDescriptorDataEXT', 'vkGetTensorOpaqueCaptureDescriptorDataARM', 'vkGetTensorViewOpaqueCaptureDescriptorDataARM',
 	'vkGetImageOpaqueCaptureDescriptorDataEXT', 'vkGetSamplerOpaqueCaptureDescriptorDataEXT',
-	'vkGetDeviceFaultInfoEXT', # we never want to trace this, but rather inject it during tracing if device loss happens, print the info, then abort
 	'vkGetAccelerationStructureOpaqueCaptureDescriptorDataEXT', 'vkCmdSetRenderingInputAttachmentIndicesKHR', 'vkCmdSetRenderingInputAttachmentIndices',
 	'vkGetEncodedVideoSessionParametersKHR', 'vkCreatePipelineBinariesKHR', 'vkGetPipelineBinaryDataKHR',
 ]
@@ -140,7 +139,8 @@ ignore_on_read = [ 'vkGetMemoryHostPointerPropertiesEXT', 'vkCreateDebugUtilsMes
 	'vkGetImageSparseMemoryRequirements2', 'vkMapMemory2', 'vkUnmapMemory2', 'vkGetPhysicalDeviceWaylandPresentationSupportKHR',
 	'vkGetDescriptorEXT', 'vkGetPhysicalDeviceVideoCapabilitiesKHR', 'vkGetPhysicalDeviceImageFormatProperties2',
 	'vkGetPhysicalDeviceImageFormatProperties2KHR', 'vkGetDeviceBufferMemoryRequirements', 'vkGetDeviceBufferMemoryRequirementsKHR',
-	'vkGetDeviceImageMemoryRequirements', 'vkGetDeviceImageMemoryRequirementsKHR' ]
+	'vkGetDeviceImageMemoryRequirements', 'vkGetDeviceImageMemoryRequirementsKHR',
+	'vkGetDeviceFaultInfoEXT', 'vkGetDeviceFaultReportsKHR', 'vkGetDeviceFaultDebugInfoKHR' ]
 validate_funcs(ignore_on_read)
 # Ignore return value only
 ignore_retval = [ 'vkGetDeferredOperationMaxConcurrencyKHR' ]

@@ -433,6 +433,7 @@ public:
 	bool cli_shader_instrumentation_requested = false;
 	std::atomic_bool cli_shader_instrumentation_enabled{ false };
 	bool device_fault_report_requested = false;
+	bool require_device_fault = false;
 	void* aftermath_context = nullptr;
 	void (*aftermath_device_lost_callback)(void*) = nullptr;
 	void (*aftermath_register_marker_callback)(void*, const void*, const char*) = nullptr;
@@ -893,3 +894,4 @@ void print_params_packet(callback_context& cb);
 /// reported to lava-cli as an error pause, and a fatal error (device lost) aborts the replay while
 /// keeping the service reachable. The result is passed by reference for the test-only override.
 void check_retval(lava_file_reader& reader, VkResult stored_retval, VkResult& retval);
+[[noreturn]] void stop_replay_device_lost(lava_file_reader& reader, VkDevice device);

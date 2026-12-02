@@ -480,6 +480,8 @@ class parameter(spec.base_parameter):
 			z.do('%s = reader.pool.allocate<VkAccelerationStructureBuildRangeInfoKHR*>(infoCount);' % varname)
 			z.do('for (unsigned i = 0; i < infoCount; i++) %s[i] = reader.pool.allocate<VkAccelerationStructureBuildRangeInfoKHR>(pInfos[i].geometryCount);' % varname)
 			z.do('for (unsigned i = 0; i < infoCount; i++) for (unsigned j = 0; j < pInfos[i].geometryCount; j++) { auto* p = %s[i]; read_VkAccelerationStructureBuildRangeInfoKHR(reader, &p[j]); }' % varname)
+		elif self.funcname == 'VkDeviceFaultAddressInfoKHR' and self.name == 'reportedAddress':
+			z.do('%s = reader.read_uint64_t();' % varname)
 		elif ('Address' in self.name or self.name == 'address') and self.type == 'VkDeviceAddress' and self.length and self.ptr: # array of addresses
 			if is_root:
 				z.decl('VkDeviceAddress*', varname)
@@ -2029,14 +2031,6 @@ def loadfunc(name, node, target, header):
 		z.brace_end()
 		z.do('check_retval(reader, stored_retval, retval);')
 		z.brace_end()
-	elif name == "vkGetDeviceFaultReportsKHR":
-		z.do('VkResult stored_retval = static_cast<VkResult>(reader.read_uint32_t());')
-		z.do('VkResult retval = stored_retval;')
-		z.do('if (reader.is_replay()) retval = replay_vkGetDeviceFaultReportsKHR(device, timeout, pFaultCounts, pFaultInfo);')
-	elif name == "vkGetDeviceFaultDebugInfoKHR":
-		z.do('VkResult stored_retval = static_cast<VkResult>(reader.read_uint32_t());')
-		z.do('VkResult retval = stored_retval;')
-		z.do('if (reader.is_replay()) retval = replay_vkGetDeviceFaultDebugInfoKHR(device, pDebugInfo);')
 	elif name == "vkGetFenceStatus": # wait for success to restore original synchronization when call was originally successful
 		z.do('VkResult stored_retval = static_cast<VkResult>(reader.read_uint32_t());')
 		z.do('VkResult retval = stored_retval;')
@@ -2049,7 +2043,6 @@ def loadfunc(name, node, target, header):
 		z.do('if (reader.is_replay() && stored_retval == VK_SUCCESS) { timeout = UINT64_MAX; }')
 		z.do('else if (reader.is_replay() && stored_retval == VK_TIMEOUT) { timeout = 0; }')
 		z.do('if (reader.is_replay()) retval = wrap_vkWaitForFences(device, fenceCount, pFences, waitAll, timeout);')
-		z.do('if (reader.is_replay() && retval == VK_ERROR_DEVICE_LOST) replay_report_device_fault(device, reader.parent);')
 		z.do('if (reader.is_replay()) check_retval(reader, stored_retval, retval);')
 	elif name == "vkWaitSemaphores": # as above
 		z.do('VkResult stored_retval = static_cast<VkResult>(reader.read_uint32_t());')
@@ -2061,9 +2054,12 @@ def loadfunc(name, node, target, header):
 	elif name == "vkGetEventStatus": # wait for SET, but a replay event that is already SET cannot return to a recorded RESET
 		z.do('VkResult stored_retval = static_cast<VkResult>(reader.read_uint32_t());')
 		z.do('VkResult retval = stored_retval;')
-		z.do('if (reader.is_replay() && !is_blackhole_mode() && stored_retval == VK_EVENT_SET) do { retval = wrap_vkGetEventStatus(device, event); } while (retval != VK_EVENT_SET && retval != VK_ERROR_DEVICE_LOST);')
-		z.do('else if (reader.is_replay() && !is_blackhole_mode() && stored_retval == VK_EVENT_RESET) { VkResult actual_retval = wrap_vkGetEventStatus(device, event); if (actual_retval == VK_ERROR_DEVICE_LOST) retval = actual_retval; }')
-		z.do('if (reader.is_replay() && !is_blackhole_mode()) check_retval(reader, stored_retval, retval);')
+		z.do('if (reader.is_replay() && !is_blackhole_mode())')
+		z.brace_begin()
+		z.do('do { retval = wrap_vkGetEventStatus(device, event); } while (stored_retval == VK_EVENT_SET && retval == VK_EVENT_RESET);')
+		z.do('if (stored_retval == VK_EVENT_RESET && retval != VK_ERROR_DEVICE_LOST) retval = stored_retval;')
+		z.do('check_retval(reader, stored_retval, retval);')
+		z.brace_end()
 	elif name == 'vkAcquireNextImageKHR':
 		z.do('VkResult stored_retval = static_cast<VkResult>(reader.read_uint32_t());')
 		z.do('VkResult retval = stored_retval;')
@@ -2077,8 +2073,8 @@ def loadfunc(name, node, target, header):
 		z.do('swapchain = remake_swapchain(reader, swapchain, &%s);' % totrackable('VkSwapchainKHR'))
 		z.do('retval = wrap_vkAcquireNextImageKHR(device, swapchain, UINT64_MAX, semaphore, fence, pImageIndex);')
 		z.brace_end()
-		z.do('%s.next_swapchain_image = *pImageIndex; // do this before we overwrite this value with stored value from file below' % totrackable('VkSwapchainKHR'))
 		z.do('check_retval(reader, stored_retval, retval);')
+		z.do('%s.next_swapchain_image = *pImageIndex; // do this before we overwrite this value with stored value from file below' % totrackable('VkSwapchainKHR'))
 		z.brace_end()
 		z.do('else if (reader.is_replay())')
 		z.brace_begin()
@@ -2101,8 +2097,8 @@ def loadfunc(name, node, target, header):
 		z.do('const_cast<VkAcquireNextImageInfoKHR*>(pAcquireInfo)->swapchain = remake_swapchain(reader, pAcquireInfo->swapchain, &%s);' % totrackable('VkSwapchainKHR'))
 		z.do('retval = wrap_vkAcquireNextImage2KHR(device, pAcquireInfo, pImageIndex);')
 		z.brace_end()
-		z.do('%s.next_swapchain_image = *pImageIndex;' % totrackable('VkSwapchainKHR')) # do this before we overwrite this value with stored value from file
 		z.do('check_retval(reader, stored_retval, retval);')
+		z.do('%s.next_swapchain_image = *pImageIndex;' % totrackable('VkSwapchainKHR')) # do this before we overwrite this value with stored value from file
 		z.brace_end()
 		z.do('else if (reader.is_replay())')
 		z.brace_begin()
@@ -2185,10 +2181,6 @@ def loadfunc(name, node, target, header):
 				z.do('retval = wrap_%s(%s);' % (name, ', '.join(call_list)))
 
 			# comparison
-			if retval == 'VkResult' and any(param.type == 'VkDevice' and param.name == 'device' for param in params):
-				z.do('if (retval == VK_ERROR_DEVICE_LOST) replay_report_device_fault(device, reader.parent);')
-			elif retval == 'VkResult' and any(param.type == 'VkQueue' and param.name == 'queue' for param in params):
-				z.do('if (retval == VK_ERROR_DEVICE_LOST) replay_report_device_fault(queue_data.device, reader.parent);')
 			if retval == 'VkBool32':
 				z.do('assert(stored_retval == retval);')
 			elif retval == 'VkResult' and name != 'vkQueuePresentKHR':
@@ -2241,7 +2233,15 @@ def loadfunc(name, node, target, header):
 	z.do('return;')
 	z.brace_end()
 	z.do('// -- Post --')
-	if not name in spec.special_count_funcs and not name in vk.skip_post_calls:
+	if name == 'vkGetDeviceFaultInfoEXT':
+		z.decl('VkDeviceFaultCountsEXT*', 'pFaultCounts')
+		z.decl('VkDeviceFaultInfoEXT*', 'pFaultInfo')
+		z.do('read_device_fault_info_ext(reader, pFaultCounts, pFaultInfo);')
+	elif name == 'vkGetDeviceFaultReportsKHR':
+		z.decl('uint32_t*', 'pFaultCounts')
+		z.decl('VkDeviceFaultInfoKHR*', 'pFaultInfo')
+		z.do('read_device_fault_reports_khr(reader, pFaultCounts, pFaultInfo);')
+	elif not name in spec.special_count_funcs and not name in vk.skip_post_calls:
 		for param in params:
 			if not param.inparam and param.type != 'VkBaseOutStructure':
 				param.print_load(param.name, '')
@@ -2423,7 +2423,9 @@ def savefunc(name, node, target, header):
 		z.do('writer.write_uint32_t(retval);')
 	elif retval in ['VkDeviceAddress', 'uint64_t', 'VkDeviceSize']:
 		z.do('writer.write_uint64_t(retval);')
-	if not name in spec.special_count_funcs and not name in vk.skip_post_calls:
+	if name == 'vkGetDeviceFaultInfoEXT':
+		z.do('write_device_fault_info_ext(writer, retval, pFaultCounts, pFaultInfo);')
+	elif not name in spec.special_count_funcs and not name in vk.skip_post_calls:
 		for param in params:
 			if not param.inparam:
 				param.print_save(param.name, '')

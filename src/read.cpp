@@ -1045,6 +1045,7 @@ static bool compatible_replay_status(uint16_t call_id, VkResult stored_retval, V
 
 void check_retval(lava_file_reader& reader, VkResult stored_retval, VkResult& retval)
 {
+	if (reader.is_replay() && retval == VK_ERROR_DEVICE_LOST) stop_replay_device_lost(reader, reader.device);
 	const VkResult forced_retval = replay_test_forced_retval(reader); // TBD replace later with chameleon / layer injection
 	if (forced_retval != VK_SUCCESS) retval = forced_retval;
 	if (retval == stored_retval) return;
@@ -1092,7 +1093,7 @@ void lava_reader::request_abort(lava_file_reader& reader, VkResult retval)
 		if (!mAbortRequested)
 		{
 			mAbortRequested = true;
-			mAbortReason = std::string("unexpected API result ") + errorString(retval) + " in "
+			mAbortReason = std::string(errorString(retval)) + " in "
 			             + vulkan_get_function_name(reader.current.call_id)
 			             + " (thread " + std::to_string(reader.current.thread)
 			             + ", packet " + std::to_string(reader.current.packet) + ")";

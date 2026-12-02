@@ -31,6 +31,39 @@ typedef void (VKAPI_PTR *PFN_vkFrameBoundaryANDROID)(VkDevice device, VkSemaphor
 // Protos
 static void write_VkMarkedOffsetsARM(lava_file_writer& writer, const VkMarkedOffsetsARM* sptr);
 
+static void write_device_fault_info_ext(lava_file_writer& writer, VkResult result,
+	const VkDeviceFaultCountsEXT* counts, const VkDeviceFaultInfoEXT* info)
+{
+	const bool has_counts = counts && (result == VK_SUCCESS || result == VK_INCOMPLETE);
+	writer.write_uint8_t(has_counts);
+	if (!has_counts) return;
+	write_VkDeviceFaultCountsEXT(writer, counts);
+
+	writer.write_uint8_t(info != nullptr);
+	if (!info) return;
+	write_extension(writer, static_cast<VkBaseOutStructure*>(info->pNext));
+	writer.write_array(info->description, sizeof(info->description));
+	const bool has_addresses = info->pAddressInfos && counts->addressInfoCount > 0;
+	const bool has_vendor_info = info->pVendorInfos && counts->vendorInfoCount > 0;
+	const bool has_vendor_binary = info->pVendorBinaryData && counts->vendorBinarySize > 0;
+	writer.write_uint8_t(has_addresses);
+	if (has_addresses)
+	{
+		for (uint32_t i = 0; i < counts->addressInfoCount; i++) write_VkDeviceFaultAddressInfoEXT(writer, &info->pAddressInfos[i]);
+	}
+	writer.write_uint8_t(has_vendor_info);
+	if (has_vendor_info)
+	{
+		for (uint32_t i = 0; i < counts->vendorInfoCount; i++) write_VkDeviceFaultVendorInfoEXT(writer, &info->pVendorInfos[i]);
+	}
+	writer.write_uint8_t(has_vendor_binary);
+	if (has_vendor_binary)
+	{
+		if (counts->vendorBinarySize > UINT32_MAX) ABORT("Device fault vendor binary exceeds trace array size");
+		writer.write_array(static_cast<const char*>(info->pVendorBinaryData), counts->vendorBinarySize);
+	}
+}
+
 static uint64_t descriptor_dynamic_slot(uint32_t binding, uint32_t array_index)
 {
 	return (uint64_t(binding) << 32) | array_index;

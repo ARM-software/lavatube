@@ -340,85 +340,58 @@ static bool replay_physical_device_extension_supported(VkPhysicalDevice physical
 	return false;
 }
 
-static void replay_enable_device_fault_feature(lava_file_reader& reader, VkPhysicalDevice physical_device,
+static bool replay_enable_device_fault_feature(lava_file_reader& reader, VkPhysicalDevice physical_device,
 	VkDeviceCreateInfo* pCreateInfo)
 {
-	const bool requested_khr = replay_device_extension_enabled(pCreateInfo, VK_KHR_DEVICE_FAULT_EXTENSION_NAME);
-	const bool requested_ext = replay_device_extension_enabled(pCreateInfo, VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
-	assert(!(requested_khr && requested_ext));
-
-	const bool has_khr = replay_physical_device_extension_supported(physical_device, VK_KHR_DEVICE_FAULT_EXTENSION_NAME);
-	const bool has_ext = replay_physical_device_extension_supported(physical_device, VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
-	if (!has_khr && !has_ext) return;
-
-	const bool use_khr = has_khr && (requested_khr || !requested_ext);
-	const char* selected_extension = use_khr ? VK_KHR_DEVICE_FAULT_EXTENSION_NAME : VK_EXT_DEVICE_FAULT_EXTENSION_NAME;
-	const char* rejected_extension = use_khr ? VK_EXT_DEVICE_FAULT_EXTENSION_NAME : VK_KHR_DEVICE_FAULT_EXTENSION_NAME;
-	VkPhysicalDeviceFaultFeaturesKHR supported_khr = {
-		VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_KHR, nullptr, VK_FALSE, VK_FALSE, VK_FALSE, VK_FALSE
-	};
-	VkPhysicalDeviceFaultFeaturesEXT supported_ext = {
-		VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT, nullptr, VK_FALSE, VK_FALSE
-	};
-	VkPhysicalDeviceFeatures2 features = {
-		VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, use_khr ? static_cast<void*>(&supported_khr) : static_cast<void*>(&supported_ext)
-	};
-	wrap_vkGetPhysicalDeviceFeatures2(physical_device, &features);
-	if ((use_khr && !supported_khr.deviceFault) || (!use_khr && !supported_ext.deviceFault)) return;
+	const char* khr = VK_KHR_DEVICE_FAULT_EXTENSION_NAME;
+	const char* ext = VK_EXT_DEVICE_FAULT_EXTENSION_NAME;
+	purge_extension_parent(pCreateInfo, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_KHR);
+	purge_extension_parent(pCreateInfo, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT);
 
 	const char** names = reader.pool.allocate<const char*>(pCreateInfo->enabledExtensionCount + 1);
 	uint32_t count = 0;
-	bool selected_present = false;
 	for (uint32_t i = 0; i < pCreateInfo->enabledExtensionCount; i++)
 	{
 		const char* name = pCreateInfo->ppEnabledExtensionNames[i];
-		if (strcmp(name, rejected_extension) == 0) continue;
-		if (strcmp(name, selected_extension) == 0) selected_present = true;
-		names[count++] = name;
+		if (strcmp(name, khr) != 0 && strcmp(name, ext) != 0) names[count++] = name;
 	}
-	if (!selected_present) names[count++] = selected_extension;
 	pCreateInfo->ppEnabledExtensionNames = names;
 	pCreateInfo->enabledExtensionCount = count;
 
-	if (use_khr)
+	VkPhysicalDeviceFeatures2 features = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+	if (replay_physical_device_extension_supported(physical_device, khr))
 	{
-		purge_extension_parent(pCreateInfo, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT);
-		VkPhysicalDeviceFaultFeaturesKHR* enabled = reinterpret_cast<VkPhysicalDeviceFaultFeaturesKHR*>(
-			find_extension(pCreateInfo, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_KHR));
-		if (!enabled)
+		VkPhysicalDeviceFaultFeaturesKHR supported = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_KHR };
+		features.pNext = &supported;
+		wrap_vkGetPhysicalDeviceFeatures2(physical_device, &features);
+		if (supported.deviceFault)
 		{
-			enabled = reader.pool.allocate<VkPhysicalDeviceFaultFeaturesKHR>(1);
+			auto* enabled = reader.pool.allocate<VkPhysicalDeviceFaultFeaturesKHR>(1);
 			*enabled = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_KHR,
 				const_cast<void*>(pCreateInfo->pNext), VK_TRUE, VK_FALSE, VK_FALSE, VK_FALSE };
 			pCreateInfo->pNext = enabled;
+			names[pCreateInfo->enabledExtensionCount++] = khr;
+			ILOG("Enabling replay device fault reporting with %s", khr);
+			return true;
 		}
-		else
+	}
+	if (replay_physical_device_extension_supported(physical_device, ext))
+	{
+		VkPhysicalDeviceFaultFeaturesEXT supported = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT };
+		features.pNext = &supported;
+		wrap_vkGetPhysicalDeviceFeatures2(physical_device, &features);
+		if (supported.deviceFault)
 		{
-			enabled->deviceFault = VK_TRUE;
-			enabled->deviceFaultVendorBinary &= supported_khr.deviceFaultVendorBinary;
-			enabled->deviceFaultReportMasked &= supported_khr.deviceFaultReportMasked;
-			enabled->deviceFaultDeviceLostOnMasked &= supported_khr.deviceFaultDeviceLostOnMasked;
+			auto* enabled = reader.pool.allocate<VkPhysicalDeviceFaultFeaturesEXT>(1);
+			*enabled = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT,
+				const_cast<void*>(pCreateInfo->pNext), VK_TRUE, VK_FALSE };
+			pCreateInfo->pNext = enabled;
+			names[pCreateInfo->enabledExtensionCount++] = ext;
+			ILOG("Enabling replay device fault reporting with %s", ext);
+			return true;
 		}
-		ILOG("Enabling replay device fault reporting with %s", selected_extension);
-		return;
 	}
-
-	purge_extension_parent(pCreateInfo, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_KHR);
-	VkPhysicalDeviceFaultFeaturesEXT* enabled = reinterpret_cast<VkPhysicalDeviceFaultFeaturesEXT*>(
-		find_extension(pCreateInfo, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT));
-	if (!enabled)
-	{
-		enabled = reader.pool.allocate<VkPhysicalDeviceFaultFeaturesEXT>(1);
-		*enabled = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT,
-			const_cast<void*>(pCreateInfo->pNext), VK_TRUE, VK_FALSE };
-		pCreateInfo->pNext = enabled;
-	}
-	else
-	{
-		enabled->deviceFault = VK_TRUE;
-		enabled->deviceFaultVendorBinary &= supported_ext.deviceFaultVendorBinary;
-	}
-	ILOG("Enabling replay device fault reporting with %s", selected_extension);
+	return false;
 }
 
 static void replay_enable_device_address_binding_report(lava_file_reader& reader, VkPhysicalDevice physical_device,
@@ -1568,6 +1541,64 @@ static void replay_report_recent_submissions(const trackeddevice& device_data, l
 	}
 }
 
+template <typename T>
+static T* allocate_device_fault_output(lava_file_reader& reader, uint64_t count)
+{
+	if (count == 0 || count > UINT32_MAX / sizeof(T)) ABORT("Invalid device fault output size");
+	T* output = reader.pool.allocate<T>(count);
+	if (!output) ABORT("Device fault output exceeds reader pool capacity");
+	return output;
+}
+
+static void read_device_fault_info_ext(lava_file_reader& reader,
+	VkDeviceFaultCountsEXT*& counts, VkDeviceFaultInfoEXT*& info)
+{
+	if (!reader.read_uint8_t()) return;
+	counts = allocate_device_fault_output<VkDeviceFaultCountsEXT>(reader, 1);
+	read_VkDeviceFaultCountsEXT(reader, counts);
+
+	if (!reader.read_uint8_t()) return;
+	info = allocate_device_fault_output<VkDeviceFaultInfoEXT>(reader, 1);
+	*info = { VK_STRUCTURE_TYPE_DEVICE_FAULT_INFO_EXT, nullptr, {}, nullptr, nullptr, nullptr };
+	read_extension(reader, reinterpret_cast<VkBaseOutStructure**>(&info->pNext));
+	reader.read_array(info->description, sizeof(info->description));
+	if (reader.read_uint8_t())
+	{
+		info->pAddressInfos = allocate_device_fault_output<VkDeviceFaultAddressInfoEXT>(reader, counts->addressInfoCount);
+		for (uint32_t i = 0; i < counts->addressInfoCount; i++) read_VkDeviceFaultAddressInfoEXT(reader, &info->pAddressInfos[i]);
+	}
+	if (reader.read_uint8_t())
+	{
+		info->pVendorInfos = allocate_device_fault_output<VkDeviceFaultVendorInfoEXT>(reader, counts->vendorInfoCount);
+		for (uint32_t i = 0; i < counts->vendorInfoCount; i++) read_VkDeviceFaultVendorInfoEXT(reader, &info->pVendorInfos[i]);
+	}
+	if (reader.read_uint8_t())
+	{
+		char* binary = allocate_device_fault_output<char>(reader, counts->vendorBinarySize);
+		reader.read_array(binary, counts->vendorBinarySize);
+		info->pVendorBinaryData = binary;
+	}
+}
+
+static void read_device_fault_reports_khr(lava_file_reader& reader, uint32_t*& count, VkDeviceFaultInfoKHR*& reports)
+{
+	if (reader.read_uint8_t())
+	{
+		count = allocate_device_fault_output<uint32_t>(reader, 1);
+		*count = reader.read_uint32_t();
+	}
+	if (reader.read_uint8_t())
+	{
+		if (!count) ABORT("Missing count for device fault reports");
+		reports = allocate_device_fault_output<VkDeviceFaultInfoKHR>(reader, *count);
+		for (uint32_t i = 0; i < *count; i++)
+		{
+			reports[i] = {};
+			read_VkDeviceFaultInfoKHR(reader, &reports[i]);
+		}
+	}
+}
+
 static void replay_report_device_fault(VkDevice device, lava_reader* reader)
 {
 	const uint32_t device_index = index_to_VkDevice.index_or_invalid(device);
@@ -1679,94 +1710,14 @@ static void replay_report_device_fault(VkDevice device, lava_reader* reader)
 	}
 }
 
-static VkResult replay_vkGetDeviceFaultReportsKHR(VkDevice device, uint64_t timeout,
-	uint32_t* pFaultCounts, VkDeviceFaultInfoKHR* pFaultInfo)
+[[noreturn]] void stop_replay_device_lost(lava_file_reader& reader, VkDevice device)
 {
-	const uint32_t device_index = index_to_VkDevice.index_or_invalid(device);
-	if (device_index == CONTAINER_INVALID_INDEX || device_index == CONTAINER_NULL_VALUE) return VK_ERROR_DEVICE_LOST;
-	const trackeddevice& device_data = VkDevice_index.at(device_index);
-	if (device_data.replay_device_fault_backend == trackeddevice::device_fault_backend::khr)
-	{
-		if (!wrap_vkGetDeviceFaultReportsKHR) return VK_ERROR_EXTENSION_NOT_PRESENT;
-		return wrap_vkGetDeviceFaultReportsKHR(device, timeout, pFaultCounts, pFaultInfo);
-	}
-	if (device_data.replay_device_fault_backend != trackeddevice::device_fault_backend::ext || !wrap_vkGetDeviceFaultInfoEXT)
-	{
-		return VK_ERROR_EXTENSION_NOT_PRESENT;
-	}
-	if (!__atomic_load_n(&device_data.replay_device_fault_reported, __ATOMIC_ACQUIRE))
-	{
-		if (pFaultCounts) *pFaultCounts = 0;
-		return VK_TIMEOUT;
-	}
-
-	VkDeviceFaultCountsEXT counts = { VK_STRUCTURE_TYPE_DEVICE_FAULT_COUNTS_EXT, nullptr, 0, 0, 0 };
-	VkResult result = wrap_vkGetDeviceFaultInfoEXT(device, &counts, nullptr);
-	if (result != VK_SUCCESS) return result;
-	const uint32_t capacity = pFaultCounts ? *pFaultCounts : 0;
-	if (pFaultCounts) *pFaultCounts = 1;
-	if (!pFaultInfo || capacity == 0) return VK_SUCCESS;
-
-	std::vector<VkDeviceFaultAddressInfoEXT> addresses(counts.addressInfoCount);
-	std::vector<VkDeviceFaultVendorInfoEXT> vendor_info(counts.vendorInfoCount);
-	VkDeviceFaultInfoEXT ext_info = { VK_STRUCTURE_TYPE_DEVICE_FAULT_INFO_EXT, nullptr, {},
-		addresses.empty() ? nullptr : addresses.data(), vendor_info.empty() ? nullptr : vendor_info.data(), nullptr };
-	counts.vendorBinarySize = 0;
-	result = wrap_vkGetDeviceFaultInfoEXT(device, &counts, &ext_info);
-	if (result != VK_SUCCESS && result != VK_INCOMPLETE) return result;
-
-	VkDeviceFaultInfoKHR& info = pFaultInfo[0];
-	info.sType = VK_STRUCTURE_TYPE_DEVICE_FAULT_INFO_KHR;
-	info.flags = VK_DEVICE_FAULT_FLAG_DEVICE_LOST_KHR;
-	info.groupId = 0;
-	strncpy(info.description, ext_info.description, sizeof(info.description) - 1);
-	info.description[sizeof(info.description) - 1] = '\0';
-	for (const VkDeviceFaultAddressInfoEXT& address : addresses)
-	{
-		if (address.addressType == VK_DEVICE_FAULT_ADDRESS_TYPE_INSTRUCTION_POINTER_UNKNOWN_EXT ||
-			address.addressType == VK_DEVICE_FAULT_ADDRESS_TYPE_INSTRUCTION_POINTER_INVALID_EXT ||
-			address.addressType == VK_DEVICE_FAULT_ADDRESS_TYPE_INSTRUCTION_POINTER_FAULT_EXT)
-		{
-			if (!(info.flags & VK_DEVICE_FAULT_FLAG_INSTRUCTION_ADDRESS_KHR))
-			{
-				info.instructionAddressInfo = address;
-				info.flags |= VK_DEVICE_FAULT_FLAG_INSTRUCTION_ADDRESS_KHR;
-			}
-		}
-		else if (address.addressType != VK_DEVICE_FAULT_ADDRESS_TYPE_NONE_EXT &&
-			!(info.flags & VK_DEVICE_FAULT_FLAG_MEMORY_ADDRESS_KHR))
-		{
-			info.faultAddressInfo = address;
-			info.flags |= VK_DEVICE_FAULT_FLAG_MEMORY_ADDRESS_KHR;
-		}
-	}
-	if (!vendor_info.empty())
-	{
-		info.vendorInfo = vendor_info[0];
-		info.flags |= VK_DEVICE_FAULT_FLAG_VENDOR_KHR;
-	}
-	return capacity < 1 ? VK_INCOMPLETE : result;
-}
-
-static VkResult replay_vkGetDeviceFaultDebugInfoKHR(VkDevice device, VkDeviceFaultDebugInfoKHR* pDebugInfo)
-{
-	const uint32_t device_index = index_to_VkDevice.index_or_invalid(device);
-	if (device_index == CONTAINER_INVALID_INDEX || device_index == CONTAINER_NULL_VALUE) return VK_ERROR_DEVICE_LOST;
-	const trackeddevice& device_data = VkDevice_index.at(device_index);
-	if (device_data.replay_device_fault_backend == trackeddevice::device_fault_backend::khr)
-	{
-		if (!wrap_vkGetDeviceFaultDebugInfoKHR) return VK_ERROR_EXTENSION_NOT_PRESENT;
-		return wrap_vkGetDeviceFaultDebugInfoKHR(device, pDebugInfo);
-	}
-	if (device_data.replay_device_fault_backend != trackeddevice::device_fault_backend::ext)
-	{
-		return VK_ERROR_EXTENSION_NOT_PRESENT;
-	}
-	if (pDebugInfo)
-	{
-		pDebugInfo->vendorBinarySize = 0;
-	}
-	return VK_SUCCESS;
+	lava_reader* parent = reader.parent;
+	parent->cli_error_count.fetch_add(1, std::memory_order_relaxed);
+	parent->request_abort(reader, VK_ERROR_DEVICE_LOST);
+	FELOG("LAVATUBE ERROR: %s, stopping replay", parent->abort_reason().c_str());
+	if (device != VK_NULL_HANDLE) replay_report_device_fault(device, parent);
+	reader.throw_stop_requested();
 }
 
 static void replay_wait_for_pending_commandbuffer(lava_file_reader& reader, uint32_t commandbuffer_index, trackedcmdbuffer& commandbuffer_data,
@@ -1785,15 +1736,7 @@ static void replay_wait_for_pending_commandbuffer(lava_file_reader& reader, uint
 		replay_cli_clear_object_wait(reader, cli_thread_state::wait_fence);
 		if (result != VK_SUCCESS)
 		{
-			if (result == VK_ERROR_DEVICE_LOST) replay_report_device_fault(commandbuffer_data.device, reader.parent);
-			if (result == VK_ERROR_DEVICE_LOST && reader.parent->cli_service.load(std::memory_order_acquire))
-			{
-				FELOG("LAVATUBE ERROR: failed to wait for pending command buffer %u fence: %s, entering abort mode",
-					commandbuffer_index, errorString(result));
-				reader.parent->cli_error_count.fetch_add(1, std::memory_order_relaxed);
-				reader.parent->request_abort(reader, result);
-				reader.throw_stop_requested();
-			}
+			if (result == VK_ERROR_DEVICE_LOST) stop_replay_device_lost(reader, commandbuffer_data.device);
 			ABORT("Failed to wait for pending command buffer %u fence on replay: %s",
 				commandbuffer_index, errorString(result));
 		}
@@ -1809,15 +1752,7 @@ static void replay_wait_for_pending_commandbuffer(lava_file_reader& reader, uint
 		replay_cli_clear_object_wait(reader, cli_thread_state::wait_queue_idle);
 		if (result != VK_SUCCESS)
 		{
-			if (result == VK_ERROR_DEVICE_LOST) replay_report_device_fault(commandbuffer_data.device, reader.parent);
-			if (result == VK_ERROR_DEVICE_LOST && reader.parent->cli_service.load(std::memory_order_acquire))
-			{
-				FELOG("LAVATUBE ERROR: failed to wait for pending command buffer %u queue: %s, entering abort mode",
-					commandbuffer_index, errorString(result));
-				reader.parent->cli_error_count.fetch_add(1, std::memory_order_relaxed);
-				reader.parent->request_abort(reader, result);
-				reader.throw_stop_requested();
-			}
+			if (result == VK_ERROR_DEVICE_LOST) stop_replay_device_lost(reader, commandbuffer_data.device);
 			ABORT("Failed to wait for pending command buffer %u queue on replay: %s",
 				commandbuffer_index, errorString(result));
 		}
@@ -2269,7 +2204,9 @@ void replay_callback_vkWaitForFences(callback_context& cb, VkDevice device, uint
 	// since some fences may have signaled even when the overall result is VK_TIMEOUT.
 	for (uint32_t i = 0; i < fenceCount; i++)
 	{
-		if (wrap_vkGetFenceStatus(device, pFences[i]) == VK_SUCCESS)
+		const VkResult result = wrap_vkGetFenceStatus(device, pFences[i]);
+		if (result == VK_ERROR_DEVICE_LOST) stop_replay_device_lost(cb.reader, device);
+		if (result == VK_SUCCESS)
 		{
 			replay_clear_pending_fence(index_to_VkFence.index(pFences[i]));
 		}
@@ -4094,6 +4031,7 @@ void replay_callback_vkQueuePresentKHR(callback_context& cb, VkQueue queue, cons
 		assert(swapchainCount > 0);
 		replay_pre_vkQueuePresentKHR(reader, queue, pPresentInfo);
 		result = wrap_vkQueuePresentKHR(queue, pPresentInfo);
+		if (result == VK_ERROR_DEVICE_LOST) stop_replay_device_lost(reader, queue_data.device);
 		assert(result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR);
 	}
 	else if (!is_virtualswapchain()) assert(result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR);
@@ -4411,7 +4349,13 @@ void replay_pre_vkCreateDevice(lava_file_reader& reader, VkPhysicalDevice physic
 	replay_enable_frame_boundary_feature(reader, pCreateInfo);
 	replay_enable_pipeline_executable_info_feature(reader, pCreateInfo);
 	replay_enable_shader_instrumentation_feature(reader, pCreateInfo);
-	replay_enable_device_fault_feature(reader, physicalDevice, pCreateInfo);
+	if (!replay_enable_device_fault_feature(reader, physicalDevice, pCreateInfo) && reader.parent->require_device_fault)
+	{
+		ILOG("Replay device does not support VK_KHR_device_fault or VK_EXT_device_fault with deviceFault enabled");
+		reader.parent->exit_status = 77;
+		reader.parent->request_stop();
+		reader.throw_stop_requested();
+	}
 	replay_enable_device_address_binding_report(reader, physicalDevice, pCreateInfo);
 	replay_enable_aftermath(reader, physicalDevice, pCreateInfo);
 
