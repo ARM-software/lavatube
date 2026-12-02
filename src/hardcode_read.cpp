@@ -4004,8 +4004,13 @@ void replay_callback_vkQueuePresentKHR(callback_context& cb, VkQueue queue, cons
 	{
 		ILOG("We got %s from vkQueuePresentKHR -- remaking the swapchain!", errorString(result));
 
-		// first, reset our semaphores
-		cleanup_sync(queue, pPresentInfo->waitSemaphoreCount, pPresentInfo->pWaitSemaphores, 0, nullptr, VK_NULL_HANDLE);
+		// first, reset our semaphores. A suboptimal present has still been executed, so the
+		// driver already consumed them; only a VK_ERROR_OUT_OF_DATE_KHR present leaves
+		// them signaled, and only then do we need to drain them back to the unsignaled state.
+		if (result == VK_ERROR_OUT_OF_DATE_KHR)
+		{
+			cleanup_sync(queue, pPresentInfo->waitSemaphoreCount, pPresentInfo->pWaitSemaphores, 0, nullptr, VK_NULL_HANDLE);
+		}
 		pPresentInfo->waitSemaphoreCount--; // remove the one we added
 
 		// second, redo the affected swapchain(s)
