@@ -616,6 +616,11 @@ void lava_writer::serialize()
 		limits["LiteRtLmConversationOptionalArgs"] = litert_lm_layer.conversation_optional_args_index.size();
 		limits["LiteRtLmConversation"] = litert_lm_layer.conversation_index.size();
 		limits["LiteRtLmJsonResponse"] = litert_lm_layer.json_response_index.size();
+		limits["LiteRtLmEmbeddingEngineSettings"] = litert_lm_layer.embedding_settings_index.size();
+		limits["LiteRtLmEmbeddingEngine"] = litert_lm_layer.embedding_engine_index.size();
+		limits["LiteRtLmEmbeddingOptions"] = litert_lm_layer.embedding_options_index.size();
+		limits["LiteRtLmEmbeddingResponse"] = litert_lm_layer.embedding_response_index.size();
+
 	}
 	write_json(mPath + "/limits.json", limits);
 
@@ -765,6 +770,55 @@ void lava_writer::serialize()
 		}
 	}
 
+	if (litert_lm_layer.embedding_settings_index.size())
+	{
+		tracking["LiteRtLmEmbeddingEngineSettings"] = Json::arrayValue;
+		for (const trackedlitertlmsettings* data : litert_lm_layer.embedding_settings_index.iterate())
+		{
+			Json::Value value = trackable_json(data);
+			value["index"] = data->index;
+			if (!data->model_name.empty()) value["model_name"] = data->model_name;
+			value["model_id"] = data->model_identity.model_id;
+			value["model_uuid"] = data->model_identity.uuid;
+			value["model_size"] = Json::UInt64(data->model_identity.size);
+			value["model_fingerprint"] = data->model_identity.fingerprint;
+			if (!data->backend.empty()) value["backend"] = data->backend;
+			tracking["LiteRtLmEmbeddingEngineSettings"].append(value);
+		}
+	}
+	if (litert_lm_layer.embedding_engine_index.size())
+	{
+		tracking["LiteRtLmEmbeddingEngine"] = Json::arrayValue;
+		for (const trackable* data : litert_lm_layer.embedding_engine_index.iterate())
+		{
+			Json::Value value = trackable_json(data);
+			value["index"] = data->index;
+			tracking["LiteRtLmEmbeddingEngine"].append(value);
+		}
+	}
+
+	if (litert_lm_layer.embedding_options_index.size())
+	{
+		tracking["LiteRtLmEmbeddingOptions"] = Json::arrayValue;
+		for (const trackable* data : litert_lm_layer.embedding_options_index.iterate())
+		{
+			Json::Value value = trackable_json(data);
+			value["index"] = data->index;
+			tracking["LiteRtLmEmbeddingOptions"].append(value);
+		}
+	}
+
+	if (litert_lm_layer.embedding_response_index.size())
+	{
+		tracking["LiteRtLmEmbeddingResponse"] = Json::arrayValue;
+		for (const trackable* data : litert_lm_layer.embedding_response_index.iterate())
+		{
+			Json::Value value = trackable_json(data);
+			value["index"] = data->index;
+			tracking["LiteRtLmEmbeddingResponse"].append(value);
+		}
+	}
+
 	if (write_output)
 	{
 		merge_tracking_field(tracking, mInputTracking, "updates");
@@ -851,6 +905,11 @@ void lava_writer::finish()
 	litert_lm_layer.conversation_optional_args_index.clear();
 	litert_lm_layer.conversation_index.clear();
 	litert_lm_layer.json_response_index.clear();
+	litert_lm_layer.embedding_settings_index.clear();
+	litert_lm_layer.embedding_engine_index.clear();
+	litert_lm_layer.embedding_options_index.clear();
+	litert_lm_layer.embedding_response_index.clear();
+
 	litert_lm_layer.bypassed_instances.clear();
 	litert_lm_layer.bypassed_devices.clear();
 	litert_lm_layer.api_calls.store(0, std::memory_order_relaxed);

@@ -164,6 +164,10 @@ struct litert_lm_layer_runtime_state
 	trace_remap<LiteRtLmConversationOptionalArgs*, trackable> conversation_optional_args_index;
 	trace_remap<LiteRtLmConversation*, trackable> conversation_index;
 	trace_remap<LiteRtLmJsonResponse*, trackable> json_response_index;
+	trace_remap<LiteRtLmEmbeddingEngineSettings*, trackedlitertlmsettings> embedding_settings_index;
+	trace_remap<LiteRtLmEmbeddingEngine*, trackable> embedding_engine_index;
+	trace_remap<LiteRtLmEmbeddingOptions*, trackable> embedding_options_index;
+	trace_remap<LiteRtLmEmbeddingResponse*, trackable> embedding_response_index;
 	std::unordered_map<VkInstance, PFN_vkGetInstanceProcAddr> bypassed_instances;
 	std::unordered_map<VkDevice, PFN_vkGetDeviceProcAddr> bypassed_devices;
 	std::atomic_uint_fast64_t api_calls { 0 };

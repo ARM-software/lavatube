@@ -1,5 +1,7 @@
 #include "litert_lm_replay.h"
 #include "read.h"
+#include "jsoncpp/json/reader.h"
+#include "jsoncpp/json/writer.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -126,8 +128,70 @@ static void test_conversation_output()
 	require(state.outputs[4]["captured"]["text"].isNull(), "Captured null conversation text changed to an empty string");
 }
 
+static LiteRtLmStatusCode embedding_size(const LiteRtLmEmbeddingResponse* response, size_t* size)
+{
+	if (!response || !size) return static_cast<LiteRtLmStatusCode>(3);
+	*size = 3;
+	return static_cast<LiteRtLmStatusCode>(0);
+}
+
+static LiteRtLmStatusCode embedding_values(const LiteRtLmEmbeddingResponse* response, const float** values)
+{
+	if (!response || !values) return static_cast<LiteRtLmStatusCode>(3);
+	*values = reinterpret_cast<const float*>(response);
+	return static_cast<LiteRtLmStatusCode>(0);
+}
+
+static void test_embedding_output()
+{
+	lava_reader parent;
+	parent.litert_verify_output = true;
+	parent.litert_lm_replay = new litert_lm_replay_state();
+	auto& state = *parent.litert_lm_replay;
+	state.initialized = true;
+	state.dispatch.embedding_response_get_size = embedding_size;
+	state.dispatch.embedding_response_get_values = embedding_values;
+	lava_file_reader reader(&parent, "x", size_t(1), 0, uint32_t(1), uint32_t(0), uint8_t(1));
+	auto& packet = reader.current_litert_lm_packet;
+	packet.has_result = true;
+	packet.result = 0;
+	auto& p = packet.conversation_parameters;
+	p["result"] = 0;
+	p["response"] = 7;
+	p["out_values_present"] = true;
+	p["out_values"] = Json::Value(Json::arrayValue);
+	float values[] = {0.1f, -0.5f, 0.0f};
+	for (float value : values) p["out_values"].append(value);
+	// Exercise the packet's decimal rounding and integer-zero parsing.
+	Json::FastWriter json_writer;
+	const std::string encoded = json_writer.write(p);
+	Json::Reader json_reader;
+	require(json_reader.parse(encoded, p), "Cannot round-trip embedding packet");
+	state.embedding_response_map[7] = reinterpret_cast<LiteRtLmEmbeddingResponse*>(values);
+	reader.current.call_id = LITERT_LM_litert_lm_embedding_response_get_values;
+	retrace_litert_lm_apicall(reader);
+	require(state.verified_responses == 1 && state.verification_failures.empty(), "Matching embedding failed verification");
+	require(state.embeddings[0]["response_index"].asUInt() == 7, "Embedding identifier missing");
+	require(state.embeddings[0]["captured"]["values"].size() == 3 && state.embeddings[0]["replayed"]["values"][0].asFloat() == 0.1f, "Embedding values not saved");
+	values[0] = 1;
+	retrace_litert_lm_apicall(reader);
+	require(state.verification_failures.size() == 1 && state.verification_failures[0]["field"] == "embedding_values", "Embedding mismatch not detected");
+	require(state.embeddings[0]["replayed"]["values"][0].asFloat() == 0.1f, "Embedding output retains borrowed storage");
+	parent.litert_verify_output = false;
+	retrace_litert_lm_apicall(reader);
+	require(state.embeddings.size() == 3 && state.verified_responses == 2, "Embedding collection requires verification");
+	p["out_values_present"] = false;
+	p["out_values"] = Json::nullValue;
+	p["result"] = 3;
+	packet.result = 3;
+	retrace_litert_lm_apicall(reader);
+	require(state.embeddings[3]["replayed"]["status"].asInt() == 3 && state.embeddings[3]["replayed"]["values"].isNull(), "Unavailable embedding recorded as successful");
+	state.embedding_response_map.clear();
+}
+
 int main()
 {
+	test_embedding_output();
 	lava_reader parent;
 	parent.litert_verify_output = true;
 	parent.litert_lm_replay = new litert_lm_replay_state();

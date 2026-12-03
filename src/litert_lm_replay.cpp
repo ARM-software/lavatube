@@ -21,6 +21,51 @@ static T* litert_lm_replay_handle(const std::unordered_map<uint32_t, T*>& handle
 	return found == handles.end() ? nullptr : found->second;
 }
 
+void litert_lm_replay_state::record_embedding(lava_file_reader& reader, LiteRtLmStatusCode status, const float* values, bool verify)
+{
+	const auto& p = reader.current_litert_lm_packet.conversation_parameters;
+	Json::Value output;
+	output["call"] = litert_lm_get_function_name(reader.current.call_id);
+	output["thread"] = reader.current.thread;
+	output["packet"] = reader.current.packet;
+	output["response_index"] = p["response"];
+	output["output_requested"] = p["out_values_present"];
+	output["captured"]["status"] = p["result"];
+	output["captured"]["values"] = p["out_values"];
+	output["replayed"]["status"] = int32_t(status);
+	output["replayed"]["values"] = Json::nullValue;
+	if (status == 0 && p["out_values_present"].asBool())
+	{
+		size_t count = 0;
+		const auto response = litert_lm_replay_handle(embedding_response_map, p["response"]);
+		if (dispatch.embedding_response_get_size(response, &count) != 0) ABORT("Cannot read replay embedding size");
+		output["replayed"]["values"] = Json::Value(Json::arrayValue);
+		for (size_t i = 0; i < count; i++) output["replayed"]["values"].append(values[i]);
+	}
+	embeddings.append(output);
+	if (verify && p["result"].asInt() == 0 && p["out_values_present"].asBool())
+	{
+		if (status != 0) verification_unavailable++;
+		else
+		{
+			verified_responses++;
+			const auto& captured = output["captured"]["values"];
+			const auto& replayed = output["replayed"]["values"];
+			bool matches = captured.isArray() && replayed.isArray() && captured.size() == replayed.size();
+			// Recover the API's float32 values after JSON decimal rounding and
+			// integer parsing (for example 0). This is an exact float comparison.
+			for (Json::ArrayIndex i = 0; matches && i < captured.size(); i++) matches = captured[i].asFloat() == replayed[i].asFloat();
+			if (!matches)
+			{
+				Json::Value failure;
+				failure["field"] = "embedding_values";
+				failure["response_index"] = p["response"];
+				record_mismatch(reader, failure);
+			}
+		}
+	}
+}
+
 void litert_lm_replay_state::record_output(lava_file_reader& reader, std::optional<LiteRtLmStatusCode> status, const char* text)
 {
 	const litert_lm_api_packet& packet = reader.current_litert_lm_packet;
@@ -140,7 +185,7 @@ Json::Value litert_lm_replay_state::report_verification()
 	     result["status"].asCString(), (unsigned long long)verified_responses,
 	     (unsigned long long)verified_candidate_counts, (unsigned long long)verified_statuses,
 	     verification_failures.size(), (unsigned long long)verification_unavailable);
-	if (!verified_responses) ELOG("LiteRT-LM output verification: no response text could be verified (none captured or replay output unavailable)");
+	if (!verified_responses) ELOG("LiteRT-LM output verification: no model output could be verified (none captured or replay output unavailable)");
 	return result;
 }
 
@@ -259,6 +304,30 @@ litert_lm_replay_state::~litert_lm_replay_state()
 		if (pair.second && dispatch.json_response_delete) dispatch.json_response_delete(pair.second);
 	}
 	json_response_map.clear();
+	for (auto& pair : embedding_response_map)
+	{
+		if (pair.second && dispatch.embedding_response_delete) dispatch.embedding_response_delete(pair.second);
+	}
+	embedding_response_map.clear();
+
+	for (auto& pair : embedding_options_map)
+	{
+		if (pair.second && dispatch.embedding_options_delete) dispatch.embedding_options_delete(pair.second);
+	}
+	embedding_options_map.clear();
+
+	for (auto& pair : embedding_engine_map)
+	{
+		if (pair.second && dispatch.embedding_engine_delete) dispatch.embedding_engine_delete(pair.second);
+	}
+	embedding_engine_map.clear();
+
+	for (auto& pair : embedding_settings_map)
+	{
+		if (pair.second && dispatch.embedding_engine_settings_delete) dispatch.embedding_engine_settings_delete(pair.second);
+	}
+	embedding_settings_map.clear();
+
 	for (auto& pair : conversation_map)
 	{
 		if (pair.second && dispatch.conversation_delete) dispatch.conversation_delete(pair.second);

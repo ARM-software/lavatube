@@ -1554,7 +1554,11 @@ function(litert_layer_test test_name test_exe backend)
 		LABELS litert
 	)
 	set(LITERT_REPLAY_COMMAND $<TARGET_FILE:lava-replay> ${TRACE_FILE})
-	if(test_exe STREQUAL "litert_minimal")
+	if(test_exe STREQUAL "litert_rag")
+		set(LITERT_REPLAY_COMMAND ${PYTHON_EXECUTABLE}
+			${PROJECT_SOURCE_DIR}/tests/litert_rag_replay.py
+			$<TARGET_FILE:lava-replay> ${TRACE_FILE})
+	elseif(test_exe STREQUAL "litert_minimal")
 		set(LITERT_REPLAY_COMMAND ${CMAKE_COMMAND}
 			-DREPLAY=$<TARGET_FILE:lava-replay> -DTRACE=${TRACE_FILE}
 			-P ${PROJECT_SOURCE_DIR}/tests/litert_replay_statistics.cmake)

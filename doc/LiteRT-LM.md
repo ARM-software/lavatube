@@ -1,14 +1,16 @@
 # LiteRT-LM
 
 Lavatube has experimental capture and replay support for selected LiteRT-LM C
-session and synchronous conversation APIs, including wrappers that invoke those
-intercepted functions. It captures input data, conversation messages, generation
-calls, and response reads. For text generation, replay repeats tokenization,
-prefill, and decode using LiteRT-LM. Capture and replay require the same model.
-Conversation configuration, session settings, LLGuidance provider selection,
-per-message regex/JSON Schema constraints, and synchronous JSON responses are
-supported. Streaming and embedding APIs are not captured; other configuration
-setters outside the supported subset remain passthrough calls.
+session, synchronous conversation, and text embedding APIs, including wrappers
+that invoke those intercepted functions. It captures input data, conversation
+messages, generation calls, and response reads. For text generation, replay
+repeats tokenization, prefill, and decode using LiteRT-LM. Capture and replay
+require the same model. Conversation configuration, session settings, LLGuidance
+provider selection, per-message regex/JSON Schema constraints, and synchronous
+JSON responses are supported. Text embeddings support single-request inference,
+normalization, output dimensions, overflow policy, and CPU thread settings.
+Streaming, batch embedding inference, and other setters outside this subset
+remain passthrough calls.
 
 ## Replay statistics
 
@@ -71,11 +73,11 @@ review reports, application validators, and reviewed reference outputs.
 ## Output verification
 
 Use `lava-replay --litert-verify-output trace.api` to compare replay with the
-captured LiteRT-LM response text, candidate counts, and API return statuses.
-Verification preserves the captured sampler, temperature, seed, and inputs. For
-exact comparisons, use the same model, runtime, and backend under controlled
-conditions. A fixed seed alone does not guarantee identical output across
-hardware or runtime versions.
+captured LiteRT-LM response text, embedding values and dimensions, candidate
+counts, and API return statuses. Verification preserves the captured sampler,
+temperature, seed, and inputs. For exact comparisons, use the same model,
+runtime, and backend under controlled conditions. A fixed seed alone does not
+guarantee identical output across hardware or runtime versions.
 
 Capture stores response text and candidate counts when the application reads
 them through the intercepted session response APIs or the conversation JSON
@@ -89,34 +91,12 @@ mismatches. The `litert_lm.verification` object contains `status` (`passed`,
 `failed`, or `no_output`), `statuses_checked`, `candidate_counts_checked`,
 `responses_checked`, `unavailable_checks`, and a `mismatches` array with failure
 details. Replay returns a nonzero exit status for a mismatch, unavailable
-checks, or no response text to verify. Without the option, replay does not
+checks, or no model output to verify. Without the option, replay does not
 compare output or add verification results. The option cannot be combined with
 `--blackhole`.
 
 The minimal LiteRT-LM CTest replay enables verification alongside performance
 checks. Its capture defaults to temperature zero and a fixed seed.
-
-## Ping-pong integer movement test
-
-The ping-pong capture runs 60 frames so that it includes both the initial
-palette text query and a movement query when the ball rebounds from the right
-wall. Movement uses a separate synchronous conversation with LLGuidance and this
-per-message JSON Schema:
-
-```json
-{"type": "integer", "minimum": -100, "maximum": 100}
-```
-
-The integer is a target paddle position: -100 is the topmost legal center, zero
-is the center, and 100 is the bottommost legal center. The paddle moves toward
-that position at a fixed speed and stops when it arrives. The movement response
-does not alter ball physics or colors. The prompt supplies ball position,
-velocity, reflection limits, and estimated time until it reaches the paddle.
-
-Replay CTests require both palette and movement outputs, check that captured and
-replayed movement responses are integers in range, and require conversation
-metrics. They do not require identical target positions across backends or claim
-that a target intercepts the ball correctly.
 
 ## LiteRT-LM model identification
 

@@ -994,6 +994,7 @@ void lava_reader::finalize()
 		const Json::Value conversations = litert_lm_replay->report_statistics(true);
 		if (!conversations.empty()) out["litert_lm"]["conversations"] = conversations;
 		out["litert_lm"]["outputs"] = litert_lm_replay->outputs;
+		if (!litert_lm_replay->embeddings.empty()) out["litert_lm"]["embeddings"] = litert_lm_replay->embeddings;
 	}
 	if (is_replay() && litert_verify_output)
 	{

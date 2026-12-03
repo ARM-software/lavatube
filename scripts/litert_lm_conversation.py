@@ -1,6 +1,6 @@
-"""Generate the synchronous conversation subset using the installed C signatures.
+"""Generate synchronous conversation and embedding calls from C signatures.
 
-Conversation packets contain a JSON parameter object. Handle values are tracked
+These packets contain a JSON parameter object. Handle values are tracked
 indices, never native pointers; null arguments remain distinct from null handles.
 """
 
@@ -8,6 +8,11 @@ import os
 
 
 HANDLES = {
+    "LiteRtLmInputData": ("input_data", "input_data"),
+    "LiteRtLmEmbeddingEngineSettings": ("embedding_settings", "embedding_engine_settings"),
+    "LiteRtLmEmbeddingEngine": ("embedding_engine", "embedding_engine"),
+    "LiteRtLmEmbeddingOptions": ("embedding_options", "embedding_options"),
+    "LiteRtLmEmbeddingResponse": ("embedding_response", "embedding_response"),
     "LiteRtLmEngine": ("engine", "engine"),
     "LiteRtLmSessionConfig": ("session_config", "session_config"),
     "LiteRtLmConversationConfig": ("conversation_config", "conversation_config"),
@@ -17,6 +22,15 @@ HANDLES = {
 }
 
 COMMANDS = [
+    "embedding_engine_settings_create", "embedding_engine_settings_delete",
+    "embedding_engine_settings_set_num_threads",
+    "embedding_engine_create", "embedding_engine_delete",
+    "embedding_options_create", "embedding_options_delete",
+    "embedding_options_set_normalize", "embedding_options_set_output_size",
+    "embedding_options_set_input_overflow_strategy",
+    "embedding_engine_compute_embedding",
+    "embedding_response_get_size", "embedding_response_get_values",
+    "embedding_response_delete",
     "conversation_config_create", "conversation_config_delete",
     "conversation_config_set_session_config",
     "conversation_config_set_system_message", "conversation_config_set_messages",
@@ -51,6 +65,11 @@ def generate(root, funcs):
         status = f["ret_type"] != "void"
         deleting = short.endswith("_delete")
         getter = short == "json_response_get_string"
+        embedding_getter = short == "embedding_response_get_values"
+        model_settings = short == "embedding_engine_settings_create"
+        lifetime = ("settings" if "settings" in short else "engines") if short in (
+            "embedding_engine_settings_create", "embedding_engine_settings_delete",
+            "embedding_engine_create", "embedding_engine_delete") else None
         w = files["write"]
         r = files["replay"]
         w += [f'extern "C" EXPORT {f["ret_type"]} {name}({f["raw_params"]})\n{{',
@@ -59,6 +78,11 @@ def generate(root, funcs):
               "\tensure_litert_lm_dispatch(state);",
               f'\tif (!state.target_dispatch.{short}) ABORT("Missing LiteRT-LM symbol: {name}");',
               f"\tlava_file_writer& writer = begin_litert_lm_packet(instance, state, {enum});"]
+        if deleting and lifetime:
+            pt, pn = params[0]
+            stem = HANDLES[handle_type(pt)][0]
+            w += ["\tbool was_active;", "\t{", "\t\tlava::lock_guard lock(frame_mutex);",
+                  f"\t\twas_active = {pn} && state.{stem}_index.contains({pn});", "\t}"]
         if status:
             w += ["\tLiteRtLmStatusCode result;"]
         w += ["\t{", "\t\tlitert_lm_call_guard guard(state);"]
@@ -67,21 +91,59 @@ def generate(root, funcs):
               "\tJson::Value parameters(Json::objectValue);", "\t{", "\t\tlava::lock_guard lock(frame_mutex);"]
         r += [f"case {enum}:", "{", "\tconst Json::Value& p = packet.conversation_parameters;",
               f'\tif (!state->dispatch.{short}) ABORT("Missing LiteRT-LM symbol: {name}");']
+        if model_settings:
+            r += ["\tstd::string model_path;", "\tstd::string model_error;",
+                  "\tlitert_lm_model_identity identity;",
+                  '\tidentity.model_id = p["model_identity"]["model_id"].asString();',
+                  '\tidentity.uuid = p["model_identity"]["uuid"].asString();',
+                  '\tidentity.size = p["model_identity"]["size"].asUInt64();',
+                  '\tidentity.fingerprint = p["model_identity"]["fingerprint"].asString();',
+                  '\tif (!p["model_path"].isNull() && !find_litert_lm_model(p["model_path"].asString(), identity, getenv("LITERT_EMBEDDING_MODEL_PATH"), model_path, model_error)) ABORT("Embedding model: %s. Set LITERT_EMBEDDING_MODEL_PATH to select its matching file or directory", model_error.c_str());',
+                  '\tconst char* backend = p__litert_backend ? p__litert_backend : getenv("LITERT_BACKEND");',
+                  '\tif (!backend || !*backend) backend = p__cpu ? "cpu" : (p__gpu ? "gpu" : (p["backend_str"].isNull() ? nullptr : p["backend_str"].asCString()));']
         args = []
         outputs = []
         for pt, pn in params:
             ht = handle_type(pt)
             value = f'p["{pn}"]'
             dest = f'parameters["{pn}"]'
-            if ht in HANDLES:
+            if pn == "inputs" and short == "embedding_engine_compute_embedding":
+                w += ['\t\tparameters["inputs"] = inputs ? Json::Value(Json::arrayValue) : Json::nullValue;',
+                      '\t\tif (inputs) for (size_t i = 0; i < num_inputs; i++) parameters["inputs"].append(lookup_litert_lm_index(state.input_data_index, const_cast<LiteRtLmInputData*>(inputs[i]), writer.current));']
+                r += ['\tstd::vector<const LiteRtLmInputData*> inputs;',
+                      '\tfor (const auto& index : p["inputs"]) inputs.push_back(litert_lm_replay_handle(state->input_data_map, index));']
+                args.append('p["inputs"].isNull() ? nullptr : inputs.data()')
+            elif embedding_getter and pn == "out_values":
+                w += ['\t\tparameters["out_values_present"] = out_values != nullptr;',
+                      '\t\tparameters["out_values"] = Json::nullValue;',
+                      '\t\tif (result == 0 && out_values)', '\t\t{',
+                      '\t\t\tsize_t count = 0;',
+                      '\t\t\tif (state.target_dispatch.embedding_response_get_size(response, &count) != 0) ABORT("Cannot read embedding size");',
+                      '\t\t\tparameters["out_values"] = Json::Value(Json::arrayValue);',
+                      '\t\t\tfor (size_t i = 0; i < count; i++) parameters["out_values"].append((*out_values)[i]);', '\t\t}']
+                r += ['\tconst float* out_values = nullptr;']
+                args.append('p["out_values_present"].asBool() ? &out_values : nullptr')
+            elif pt == "size_t*":
+                w += [f'\t\tparameters["{pn}_present"] = {pn} != nullptr;',
+                      f'\t\t{dest} = (result == 0 && {pn}) ? Json::Value(Json::UInt64(*{pn})) : Json::nullValue;']
+                r += [f"\tsize_t {pn} = 0;"]
+                args.append(f'p["{pn}_present"].asBool() ? &{pn} : nullptr')
+            elif ht in HANDLES:
                 stem, destructor = HANDLES[ht]
                 if "**" in pt:
                     outputs.append((ht, pn, stem, destructor))
+                    tracked_type = "trackedlitertlmsettings" if model_settings else "trackable"
                     w += [f"\t\tuint32_t {pn}_index = {pn} ? CONTAINER_NULL_VALUE : CONTAINER_INVALID_INDEX;",
                           f"\t\tif (result == 0 && {pn} && *{pn})", "\t\t{",
-                          f"\t\t\ttrackable* data = state.{stem}_index.add(*{pn}, writer.current);",
-                          "\t\t\tdata->enter_created();", f"\t\t\t{pn}_index = data->index;", "\t\t}",
+                          f"\t\t\t{tracked_type}* data = state.{stem}_index.add(*{pn}, writer.current);"]
+                    if model_settings:
+                        w += ['\t\t\tdata->model_name = model_basename(model_path);',
+                              '\t\t\tdata->model_identity = identity;',
+                              '\t\t\tif (backend_str) data->backend = backend_str;']
+                    w += ["\t\t\tdata->enter_created();", f"\t\t\t{pn}_index = data->index;", "\t\t}",
                           f"\t\t{dest} = {pn} ? Json::Value({pn}_index) : Json::nullValue;"]
+                    if lifetime:
+                        w += [f"\t\tif (result == 0 && {pn} && *{pn}) state.active_{lifetime}.fetch_add(1, std::memory_order_acq_rel);"]
                     r += [f"\t{ht}* {pn} = nullptr;"]
                     args.append(f"{value}.isNull() ? nullptr : &{pn}")
                 else:
@@ -96,16 +158,32 @@ def generate(root, funcs):
                     args.append(f'p["{pn}_present"].asBool() ? &{pn} : nullptr')
                 else:
                     w += [f"\t\t{dest} = {pn} ? Json::Value({pn}) : Json::nullValue;"]
-                    args.append(f"{value}.isNull() ? nullptr : {value}.asCString()")
+                    if model_settings and pn == "model_path":
+                        w += ["\t\tlitert_lm_model_identity identity;",
+                              '\t\tif (result == 0 && model_path && !inspect_litert_lm_model(model_path, identity)) ELOG("Cannot identify LiteRT-LM embedding model: %s", model_path);',
+                              '\t\tparameters["model_path"] = model_path ? Json::Value(model_basename(model_path)) : Json::nullValue;',
+                              '\t\tparameters["model_identity"]["model_id"] = identity.model_id;',
+                              '\t\tparameters["model_identity"]["uuid"] = identity.uuid;',
+                              '\t\tparameters["model_identity"]["size"] = Json::UInt64(identity.size);',
+                              '\t\tparameters["model_identity"]["fingerprint"] = identity.fingerprint;']
+                        args.append(f'{value}.isNull() ? nullptr : model_path.c_str()')
+                    elif model_settings and pn == "backend_str":
+                        args.append("backend")
+                    else:
+                        args.append(f"{value}.isNull() ? nullptr : {value}.asCString()")
             else:
-                w += [f"\t\t{dest} = {pn};"]
-                conv = "asBool" if pt == "bool" else "asInt"
+                w += [f"\t\t{dest} = Json::UInt64({pn});" if pt == "size_t" else f"\t\t{dest} = {pn};"]
+                conv = "asBool" if pt == "bool" else ("asUInt64" if pt == "size_t" else "asInt")
                 args.append(f"static_cast<{pt}>({value}.{conv}())")
         w += ["\t}"]
         if status:
             w += ['\tparameters["result"] = static_cast<int32_t>(result);']
         w += ["\tJson::FastWriter json_writer;", "\twriter.write_string(json_writer.write(parameters).c_str());",
               "\twriter.end_packet();"]
+        if deleting and lifetime:
+            w += ["\tif (was_active)", "\t{",
+                  f"\t\tconst auto previous = state.active_{lifetime}.fetch_sub(1, std::memory_order_acq_rel);",
+                  "\t\tassert(previous > 0);", "\t\tif (previous == 1) trace_finalize_if_inactive();", "\t}"]
         if status:
             w += ["\treturn result;"]
         w += ["}\n"]
@@ -127,6 +205,13 @@ def generate(root, funcs):
             pt, pn = params[0]
             stem = HANDLES[handle_type(pt)][0]
             r += [f'\tstate->{stem}_map.erase(p["{pn}"].asUInt());']
+        if embedding_getter:
+            r += ['\tstate->record_embedding(reader, *replay_status, out_values, parent->litert_verify_output);']
+        if short == "embedding_response_get_size":
+            r += ['\tif (parent->litert_verify_output && packet.result == 0 && p["out_size_present"].asBool() && *replay_status == 0 && p["out_size"].asUInt64() != out_size)',
+                  '\t{', '\t\tJson::Value failure;', '\t\tfailure["field"] = "embedding_size";',
+                  '\t\tfailure["captured"] = p["out_size"];', '\t\tfailure["replayed"] = Json::UInt64(out_size);',
+                  '\t\tstate->record_mismatch(reader, failure);', '\t}']
         if getter:
             r += ['\tstate->record_output(reader, replay_status, out_json);',
                   '\tif (parent->litert_verify_output && packet.result == 0 && (packet.pointer_flags & 2))', "\t{",
