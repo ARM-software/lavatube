@@ -3,6 +3,18 @@
 
 #include "write.h"
 
+static lava_file_writer& begin_opencl_call(lava_writer& instance, opencl_function_id call)
+{
+	instance.ensure_started(get_trace_path("opencl"));
+	lava_file_writer& writer = instance.file_writer();
+	writer.begin_packet(PACKET_OPENCL_API_CALL);
+	writer.write_uint16_t(OPENCL_DICTIONARY_BASE + call);
+	writer.write_uint32_t(0);
+	writer.current.call_id = call;
+	writer.current.frame = instance.global_frame.load(std::memory_order_relaxed);
+	return writer;
+}
+
 static cl_int CL_API_CALL trace_clGetPlatformIDs(cl_uint num_entries, cl_platform_id* platforms, cl_uint* num_platforms)
 {
 	lava_writer& instance = lava_writer::instance();
@@ -12,13 +24,7 @@ static cl_int CL_API_CALL trace_clGetPlatformIDs(cl_uint num_entries, cl_platfor
 		ABORT("clGetPlatformIDs called through an uninitialized OpenCL layer");
 	}
 
-	instance.ensure_started(get_trace_path("opencl"));
-	lava_file_writer& writer = instance.file_writer();
-	writer.begin_packet(PACKET_OPENCL_API_CALL);
-	writer.write_uint16_t(OPENCL_DICTIONARY_BASE + OPENCL_clGetPlatformIDs);
-	writer.write_uint32_t(0);
-	writer.current.call_id = OPENCL_clGetPlatformIDs;
-	writer.current.frame = instance.global_frame.load(std::memory_order_relaxed);
+	lava_file_writer& writer = begin_opencl_call(instance, OPENCL_clGetPlatformIDs);
 
 	const uint_fast64_t call = state.platform_id_calls.fetch_add(1, std::memory_order_relaxed) + 1;
 	DLOG("OpenCL layer intercepted clGetPlatformIDs call %lu", (unsigned long)call);
@@ -95,13 +101,7 @@ static cl_int CL_API_CALL trace_clGetDeviceIDs(cl_platform_id platform, cl_devic
 		ABORT("clGetDeviceIDs called through an uninitialized OpenCL layer");
 	}
 
-	instance.ensure_started(get_trace_path("opencl"));
-	lava_file_writer& writer = instance.file_writer();
-	writer.begin_packet(PACKET_OPENCL_API_CALL);
-	writer.write_uint16_t(OPENCL_DICTIONARY_BASE + OPENCL_clGetDeviceIDs);
-	writer.write_uint32_t(0);
-	writer.current.call_id = OPENCL_clGetDeviceIDs;
-	writer.current.frame = instance.global_frame.load(std::memory_order_relaxed);
+	lava_file_writer& writer = begin_opencl_call(instance, OPENCL_clGetDeviceIDs);
 
 	const uint_fast64_t call = state.device_id_calls.fetch_add(1, std::memory_order_relaxed) + 1;
 	DLOG("OpenCL layer intercepted clGetDeviceIDs call %lu", (unsigned long)call);
@@ -175,6 +175,186 @@ static cl_int CL_API_CALL trace_clGetDeviceIDs(cl_platform_id platform, cl_devic
 	return result;
 }
 
+static lava_file_writer& begin_opencl_object_call(opencl_function_id call)
+{
+	lava_writer& instance = lava_writer::instance();
+	lava_file_writer& writer = begin_opencl_call(instance, call);
+	instance.opencl_layer.object_calls.fetch_add(1, std::memory_order_relaxed);
+	return writer;
+}
+
+template <typename Handle, typename Record>
+static uint32_t opencl_index(const trace_remap<Handle, Record>& records, Handle handle)
+{
+	if (!handle) return CONTAINER_NULL_VALUE;
+	lava::lock_guard lock(frame_mutex);
+	return records.contains(handle) ? records.at(handle)->index : CONTAINER_INVALID_INDEX;
+}
+
+template <typename Handle>
+static uint32_t track_opencl_object(trace_remap<Handle, trackable>& records, Handle handle,
+	const change_source& source)
+{
+	if (!handle) return CONTAINER_NULL_VALUE;
+	lava::lock_guard lock(frame_mutex);
+	trackable* data = records.add(handle, source);
+	data->enter_created();
+	return data->index;
+}
+
+static void end_opencl_object_call(lava_file_writer& writer, bool supported, cl_int result)
+{
+	writer.write_uint8_t(supported);
+	writer.write_int32_t(result);
+	writer.end_packet();
+}
+
+static cl_context CL_API_CALL trace_clCreateContext(const cl_context_properties* properties,
+	cl_uint num_devices, const cl_device_id* devices, void (CL_CALLBACK* notify)(const char*, const void*, size_t, void*), void* user_data, cl_int* error)
+{
+	opencl_layer_runtime_state& state = lava_writer::instance().opencl_layer;
+	cl_int result;
+	cl_context context = state.target_dispatch.clCreateContext(properties, num_devices, devices,
+		notify, user_data, error ? error : &result);
+	if (error) result = *error;
+
+	lava_file_writer& writer = begin_opencl_object_call(OPENCL_clCreateContext);
+	const uint32_t device = num_devices == 1 && devices && result == CL_SUCCESS
+		? opencl_index(state.device_index, devices[0]) : CONTAINER_INVALID_INDEX;
+	writer.write_uint32_t(device);
+	writer.write_uint32_t(track_opencl_object(state.context_index, context, writer.current));
+	const bool supported = num_devices == 1 && devices && !notify && !user_data && (!properties || !properties[0]);
+	end_opencl_object_call(writer, supported, result);
+	return context;
+}
+
+static void record_opencl_queue(opencl_function_id call, cl_context context, cl_device_id device,
+	cl_command_queue queue, bool supported, cl_int result)
+{
+	opencl_layer_runtime_state& state = lava_writer::instance().opencl_layer;
+	lava_file_writer& writer = begin_opencl_object_call(call);
+	writer.write_uint32_t(opencl_index(state.context_index, context));
+	writer.write_uint32_t(opencl_index(state.device_index, device));
+	writer.write_uint32_t(track_opencl_object(state.queue_index, queue, writer.current));
+	end_opencl_object_call(writer, supported, result);
+}
+
+static cl_command_queue CL_API_CALL trace_clCreateCommandQueue(cl_context context, cl_device_id device,
+	cl_command_queue_properties properties, cl_int* error)
+{
+	opencl_layer_runtime_state& state = lava_writer::instance().opencl_layer;
+	cl_int result;
+	cl_command_queue queue = state.target_dispatch.clCreateCommandQueue(context, device, properties, error ? error : &result);
+	record_opencl_queue(OPENCL_clCreateCommandQueue, context, device, queue, properties == 0, error ? *error : result);
+	return queue;
+}
+
+static cl_command_queue CL_API_CALL trace_clCreateCommandQueueWithProperties(cl_context context,
+	cl_device_id device, const cl_queue_properties* properties, cl_int* error)
+{
+	opencl_layer_runtime_state& state = lava_writer::instance().opencl_layer;
+	cl_int result;
+	cl_command_queue queue = state.target_dispatch.clCreateCommandQueueWithProperties(
+		context, device, properties, error ? error : &result);
+	record_opencl_queue(OPENCL_clCreateCommandQueueWithProperties, context, device, queue,
+		!properties || !properties[0], error ? *error : result);
+	return queue;
+}
+
+static cl_mem CL_API_CALL trace_clCreateBuffer(cl_context context, cl_mem_flags flags, size_t size,
+	void* host_ptr, cl_int* error)
+{
+	opencl_layer_runtime_state& state = lava_writer::instance().opencl_layer;
+	cl_int result;
+	cl_mem buffer = state.target_dispatch.clCreateBuffer(context, flags, size, host_ptr, error ? error : &result);
+	lava_file_writer& writer = begin_opencl_object_call(OPENCL_clCreateBuffer);
+	writer.write_uint32_t(opencl_index(state.context_index, context));
+	writer.write_uint64_t(flags);
+	writer.write_uint64_t(size);
+	writer.write_uint32_t(track_opencl_object(state.buffer_index, buffer, writer.current));
+	end_opencl_object_call(writer, !host_ptr, error ? *error : result);
+	return buffer;
+}
+
+static void record_opencl_transfer(opencl_function_id call, cl_command_queue queue, cl_mem buffer,
+	cl_bool blocking, size_t offset, size_t size, const void* data, cl_uint num_events,
+	const cl_event* wait_list, cl_event* event, cl_int result)
+{
+	opencl_layer_runtime_state& state = lava_writer::instance().opencl_layer;
+	lava_file_writer& writer = begin_opencl_object_call(call);
+	writer.write_uint32_t(opencl_index(state.queue_index, queue));
+	writer.write_uint32_t(opencl_index(state.buffer_index, buffer));
+	writer.write_uint64_t(offset);
+	writer.write_uint64_t(size);
+	// The packet size includes the transfer data and is represented as a uint32_t.
+	const bool supported = blocking == CL_TRUE && !num_events && !wait_list && !event && data
+		&& size <= UINT32_MAX - 64;
+	writer.write_uint8_t(supported);
+	writer.write_int32_t(result);
+	if (supported && result == CL_SUCCESS) writer.write_array(static_cast<const uint8_t*>(data), size);
+	writer.end_packet();
+}
+
+static cl_int CL_API_CALL trace_clEnqueueWriteBuffer(cl_command_queue queue, cl_mem buffer, cl_bool blocking,
+	size_t offset, size_t size, const void* data, cl_uint num_events, const cl_event* wait_list, cl_event* event)
+{
+	opencl_layer_runtime_state& state = lava_writer::instance().opencl_layer;
+	const cl_int result = state.target_dispatch.clEnqueueWriteBuffer(queue, buffer, blocking,
+		offset, size, data, num_events, wait_list, event);
+	record_opencl_transfer(OPENCL_clEnqueueWriteBuffer, queue, buffer, blocking, offset, size, data,
+		num_events, wait_list, event, result);
+	return result;
+}
+
+static cl_int CL_API_CALL trace_clEnqueueReadBuffer(cl_command_queue queue, cl_mem buffer, cl_bool blocking,
+	size_t offset, size_t size, void* data, cl_uint num_events, const cl_event* wait_list, cl_event* event)
+{
+	opencl_layer_runtime_state& state = lava_writer::instance().opencl_layer;
+	const cl_int result = state.target_dispatch.clEnqueueReadBuffer(queue, buffer, blocking,
+		offset, size, data, num_events, wait_list, event);
+	record_opencl_transfer(OPENCL_clEnqueueReadBuffer, queue, buffer, blocking, offset, size, data,
+		num_events, wait_list, event, result);
+	return result;
+}
+
+template <typename Handle>
+static cl_int release_opencl_object(opencl_function_id call, trace_remap<Handle, trackable>& records,
+	cl_int (CL_API_CALL* release)(Handle), Handle handle)
+{
+	const uint32_t index = opencl_index(records, handle);
+	const cl_int result = release(handle);
+	lava_file_writer& writer = begin_opencl_object_call(call);
+	writer.write_uint32_t(index);
+	if (result == CL_SUCCESS && index != CONTAINER_INVALID_INDEX && index != CONTAINER_NULL_VALUE)
+	{
+		lava::lock_guard lock(frame_mutex);
+		if (records.contains(handle) && records.at(handle)->index == index)
+		{
+			records.unset(handle, writer.current)->enter_destroyed();
+		}
+	}
+	end_opencl_object_call(writer, true, result);
+	return result;
+}
+
+static cl_int CL_API_CALL trace_clReleaseContext(cl_context context)
+{
+	opencl_layer_runtime_state& state = lava_writer::instance().opencl_layer;
+	return release_opencl_object(OPENCL_clReleaseContext, state.context_index, state.target_dispatch.clReleaseContext, context);
+}
+
+static cl_int CL_API_CALL trace_clReleaseCommandQueue(cl_command_queue queue)
+{
+	opencl_layer_runtime_state& state = lava_writer::instance().opencl_layer;
+	return release_opencl_object(OPENCL_clReleaseCommandQueue, state.queue_index, state.target_dispatch.clReleaseCommandQueue, queue);
+}
+
+static cl_int CL_API_CALL trace_clReleaseMemObject(cl_mem buffer)
+{
+	opencl_layer_runtime_state& state = lava_writer::instance().opencl_layer;
+	return release_opencl_object(OPENCL_clReleaseMemObject, state.buffer_index, state.target_dispatch.clReleaseMemObject, buffer);
+}
+
 static cl_int initialize_opencl_layer(cl_uint num_entries, const cl_icd_dispatch* target_dispatch,
 	cl_uint* num_entries_ret, const cl_icd_dispatch** layer_dispatch_ret)
 {
@@ -200,6 +380,15 @@ static cl_int initialize_opencl_layer(cl_uint num_entries, const cl_icd_dispatch
 	{
 		state.layer_dispatch.clGetDeviceIDs = trace_clGetDeviceIDs;
 	}
+	if (state.target_dispatch.clCreateContext) state.layer_dispatch.clCreateContext = trace_clCreateContext;
+	if (state.target_dispatch.clCreateCommandQueue) state.layer_dispatch.clCreateCommandQueue = trace_clCreateCommandQueue;
+	if (state.target_dispatch.clCreateCommandQueueWithProperties) state.layer_dispatch.clCreateCommandQueueWithProperties = trace_clCreateCommandQueueWithProperties;
+	if (state.target_dispatch.clCreateBuffer) state.layer_dispatch.clCreateBuffer = trace_clCreateBuffer;
+	if (state.target_dispatch.clEnqueueWriteBuffer) state.layer_dispatch.clEnqueueWriteBuffer = trace_clEnqueueWriteBuffer;
+	if (state.target_dispatch.clEnqueueReadBuffer) state.layer_dispatch.clEnqueueReadBuffer = trace_clEnqueueReadBuffer;
+	if (state.target_dispatch.clReleaseContext) state.layer_dispatch.clReleaseContext = trace_clReleaseContext;
+	if (state.target_dispatch.clReleaseCommandQueue) state.layer_dispatch.clReleaseCommandQueue = trace_clReleaseCommandQueue;
+	if (state.target_dispatch.clReleaseMemObject) state.layer_dispatch.clReleaseMemObject = trace_clReleaseMemObject;
 	state.known_platform_count.store(UINT32_MAX, std::memory_order_relaxed);
 	state.initialized.store(true, std::memory_order_release);
 

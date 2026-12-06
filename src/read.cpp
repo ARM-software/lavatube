@@ -262,6 +262,7 @@ void lava_file_reader::note_markings(const VkMarkedOffsetsARM* markings)
 
 lava_file_reader::~lava_file_reader()
 {
+	destroy_opencl_replay();
 }
 
 uint16_t lava_file_reader::read_vulkan_apicall()
@@ -280,58 +281,6 @@ uint16_t lava_file_reader::read_vulkan_apicall()
 		callback_context cb_context{ *this };
 		print_params_unavailable(cb_context);
 	}
-	api_call_count++;
-	return apicall;
-}
-
-uint16_t lava_file_reader::read_opencl_apicall()
-{
-	const uint16_t apicall = parent->opencl_dictionary.at(read_uint16_t());
-	(void)read_uint32_t();
-	current.call_id = apicall;
-	current.packet_type = PACKET_OPENCL_API_CALL;
-	DLOG2("[t%02u f%u %06d] %s", current.thread, current.frame,
-	      (int)parent->thread_packet_numbers->at(current.thread).load(std::memory_order_relaxed) + 1,
-	      opencl_get_function_name(apicall));
-
-	opencl_api_packet& packet = current_opencl_packet;
-	packet.valid = true;
-	if (apicall == OPENCL_clGetPlatformIDs)
-	{
-		packet.num_entries = read_uint32_t();
-		const uint8_t pointer_flags = read_uint8_t();
-		packet.platforms_present = pointer_flags & 1;
-		packet.num_platforms_present = pointer_flags & 2;
-		packet.num_platforms = read_uint32_t();
-		const uint32_t platform_count = read_uint32_t();
-		packet.platform_indices.resize(platform_count);
-		for (uint32_t i = 0; i < platform_count; i++)
-		{
-			packet.platform_indices[i] = read_uint32_t();
-		}
-	}
-	else if (apicall == OPENCL_clGetDeviceIDs)
-	{
-		packet.platform_index = read_uint32_t();
-		packet.device_type = read_uint64_t();
-		packet.num_entries = read_uint32_t();
-		const uint8_t pointer_flags = read_uint8_t();
-		packet.devices_present = pointer_flags & 1;
-		packet.num_devices_present = pointer_flags & 2;
-		packet.platform_present = pointer_flags & 4;
-		packet.num_devices = read_uint32_t();
-		const uint32_t device_count = read_uint32_t();
-		packet.device_indices.resize(device_count);
-		for (uint32_t i = 0; i < device_count; i++)
-		{
-			packet.device_indices[i] = read_uint32_t();
-		}
-	}
-	else
-	{
-		ABORT("OpenCL packet decoder does not support %s", opencl_get_function_name(apicall));
-	}
-	packet.result = read_int32_t();
 	api_call_count++;
 	return apicall;
 }
@@ -650,6 +599,26 @@ static Json::Value params_packet_json(const callback_context& cb)
 			}
 			if (opencl.num_devices_present) params["num_devices"] = opencl.num_devices;
 			else params["num_devices"] = Json::nullValue;
+		}
+		else
+		{
+			if (opencl.context_index != CONTAINER_INVALID_INDEX) params["context"] = opencl.context_index;
+			if (opencl.device_index != CONTAINER_INVALID_INDEX) params["device"] = opencl.device_index;
+			if (opencl.queue_index != CONTAINER_INVALID_INDEX) params["queue"] = opencl.queue_index;
+			if (opencl.buffer_index != CONTAINER_INVALID_INDEX) params["buffer"] = opencl.buffer_index;
+			switch (cb.reader.current.call_id)
+			{
+			case OPENCL_clCreateBuffer:
+				params["flags"] = (Json::UInt64)opencl.flags;
+				params["size"] = (Json::UInt64)opencl.size;
+				break;
+			case OPENCL_clEnqueueWriteBuffer:
+			case OPENCL_clEnqueueReadBuffer:
+				params["offset"] = (Json::UInt64)opencl.offset;
+				params["size"] = (Json::UInt64)opencl.size;
+				break;
+			}
+			params["supported"] = opencl.supported;
 		}
 		params["result"] = opencl.result;
 	}

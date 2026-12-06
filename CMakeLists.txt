@@ -267,6 +267,7 @@ set(LAVATUBE_SRC
     ${PROJECT_SOURCE_DIR}/src/file_format.h
     ${PROJECT_SOURCE_DIR}/src/read.cpp
     ${PROJECT_SOURCE_DIR}/src/read.h
+    ${PROJECT_SOURCE_DIR}/src/opencl_replay.cpp
     ${PROJECT_SOURCE_DIR}/src/replay_screenshot.cpp
     ${PROJECT_SOURCE_DIR}/src/replay_screenshot.h
     ${PROJECT_SOURCE_DIR}/src/allocators.cpp
@@ -1016,6 +1017,13 @@ add_lavatube_test(opencl_capture_print_test
 		-DLAVA_PRINT=$<TARGET_FILE:lava-print>
 		-DTRACE=${CMAKE_CURRENT_BINARY_DIR}/opencl_capture_print_test.api
 		-P ${PROJECT_SOURCE_DIR}/tests/opencl_capture_print_test.cmake)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+	add_lavatube_test(opencl_buffer_replay_test
+		COMMAND ${PYTHON_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/opencl_buffer_replay.py
+			${PROJECT_SOURCE_DIR}/scripts/lava-capture.py $<TARGET_FILE_DIR:VkLayer_lavatube>
+			$<TARGET_FILE:lava-print> $<TARGET_FILE:lava-replay>)
+	set_tests_properties(opencl_buffer_replay_test PROPERTIES SKIP_RETURN_CODE 77)
+endif()
 add_executable(lava-print-fast src/print_fast.cpp)
 target_include_directories(lava-print-fast ${COMMON_INCLUDE})
 target_link_libraries(lava-print-fast ${COMMON_LIBRARIES} lavatube)

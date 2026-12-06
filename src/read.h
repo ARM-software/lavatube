@@ -25,6 +25,7 @@
 
 class lava_file_reader;
 struct litert_lm_replay_state;
+struct opencl_replay_state;
 using lava_replay_func = void (*)(lava_file_reader&);
 
 enum class cli_step_mode : uint8_t
@@ -125,6 +126,15 @@ struct opencl_api_packet
 	bool num_devices_present = false;
 	uint32_t num_devices = 0;
 	std::vector<uint32_t> device_indices;
+	uint32_t device_index = CONTAINER_INVALID_INDEX;
+	uint32_t context_index = CONTAINER_INVALID_INDEX;
+	uint32_t queue_index = CONTAINER_INVALID_INDEX;
+	uint32_t buffer_index = CONTAINER_INVALID_INDEX;
+	uint64_t flags = 0;
+	uint64_t size = 0;
+	uint64_t offset = 0;
+	bool supported = false;
+	std::vector<uint8_t> data;
 	int32_t result = 0;
 
 	void clear()
@@ -142,6 +152,15 @@ struct opencl_api_packet
 		num_devices_present = false;
 		num_devices = 0;
 		device_indices.clear();
+		device_index = CONTAINER_INVALID_INDEX;
+		context_index = CONTAINER_INVALID_INDEX;
+		queue_index = CONTAINER_INVALID_INDEX;
+		buffer_index = CONTAINER_INVALID_INDEX;
+		flags = 0;
+		size = 0;
+		offset = 0;
+		supported = false;
+		data.clear();
 		result = 0;
 	}
 };
@@ -528,6 +547,7 @@ public:
 	const std::vector<unsigned>& barrier_packet_indices() const { return current_barrier_packet_indices; }
 	uint16_t read_vulkan_apicall();
 	uint16_t read_opencl_apicall();
+	void destroy_opencl_replay();
 	uint16_t read_litert_lm_apicall();
 
 	bool start_measurement_on_thread_entry() const
@@ -656,6 +676,7 @@ public:
 	std::list<address_rewrite> rewrite_queue;
 	output_update_packet current_update_packet;
 	opencl_api_packet current_opencl_packet;
+	opencl_replay_state* opencl_replay = nullptr;
 	litert_lm_api_packet current_litert_lm_packet;
 	bool current_packet_contains_shader_data = false;
 

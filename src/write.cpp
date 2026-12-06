@@ -504,7 +504,8 @@ void lava_writer::serialize()
 	lava::lock_guard lock(frame_mutex);
 	assert(!mPath.empty());
 	const bool has_opencl_calls = opencl_layer.platform_id_calls.load(std::memory_order_relaxed) != 0
-		|| opencl_layer.device_id_calls.load(std::memory_order_relaxed) != 0;
+		|| opencl_layer.device_id_calls.load(std::memory_order_relaxed) != 0
+		|| opencl_layer.object_calls.load(std::memory_order_relaxed) != 0;
 	const bool has_litert_lm_calls = litert_lm_layer.api_calls.load(std::memory_order_relaxed) != 0;
 
 	// write dictionary to JSON file
@@ -876,6 +877,7 @@ void lava_writer::finish()
 		if (p__delete_empty_trace && records.VkDevice_index.size() == 0
 		    && opencl_layer.platform_id_calls.load(std::memory_order_relaxed) == 0
 		    && opencl_layer.device_id_calls.load(std::memory_order_relaxed) == 0
+		    && opencl_layer.object_calls.load(std::memory_order_relaxed) == 0
 		    && litert_lm_layer.api_calls.load(std::memory_order_relaxed) == 0)
 		{
 			ILOG("No device was created; deleting empty trace %s", mPack.c_str());
@@ -891,6 +893,10 @@ void lava_writer::finish()
 	mInputTracking = Json::Value();
 	opencl_layer.platform_index.clear();
 	opencl_layer.device_index.clear();
+	opencl_layer.context_index.clear();
+	opencl_layer.queue_index.clear();
+	opencl_layer.buffer_index.clear();
+	opencl_layer.object_calls.store(0, std::memory_order_relaxed);
 	opencl_layer.platform_id_calls.store(0, std::memory_order_relaxed);
 	opencl_layer.device_id_calls.store(0, std::memory_order_relaxed);
 	opencl_layer.known_platform_count.store(UINT32_MAX, std::memory_order_relaxed);

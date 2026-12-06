@@ -15,6 +15,9 @@
 - tracetooltests and chameleon support OpenCL already.
 - `external/tracetooltests/scripts/opencl_spec.py` as basis for code generation
 - Initial OpenCL ICD capture code has landed
+- `lava-replay` can replay a single-threaded OpenCL buffer round trip. It
+  selects the captured platform and device by enumeration order, recreates the
+  context, queue and buffer, and checks blocking readback against the trace.
 
 ## Organization
 
@@ -36,6 +39,9 @@
 ## Replay
 
 - We want to replay both APIs with a single replayer binary.
+- The buffer round trip assumes the same loader and device ordering, explicit
+  device selection, a default in-order queue and blocking transfers without
+  event dependencies.
 
 ## Multi-threading
 

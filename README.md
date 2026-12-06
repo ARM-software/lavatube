@@ -26,6 +26,13 @@ Generally faster, uses less CPU resources and produces smaller trace files than 
 
 Our goals and metrics can be found in [Goals.md](doc/Goals.md).
 
+API capture support
+-------------------
+
+* Vulkan (mature)
+* OpenCL (initial prototype)
+* LiteRT-ML (initial prototype)
+
 Performance
 -----------
 
