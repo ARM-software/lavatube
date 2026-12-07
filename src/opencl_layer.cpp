@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cstddef>
 #include <cstring>
 
 #include "write.h"
@@ -337,23 +338,7 @@ static cl_int release_opencl_object(opencl_function_id call, trace_remap<Handle,
 	return result;
 }
 
-static cl_int CL_API_CALL trace_clReleaseContext(cl_context context)
-{
-	opencl_layer_runtime_state& state = lava_writer::instance().opencl_layer;
-	return release_opencl_object(OPENCL_clReleaseContext, state.context_index, state.target_dispatch.clReleaseContext, context);
-}
-
-static cl_int CL_API_CALL trace_clReleaseCommandQueue(cl_command_queue queue)
-{
-	opencl_layer_runtime_state& state = lava_writer::instance().opencl_layer;
-	return release_opencl_object(OPENCL_clReleaseCommandQueue, state.queue_index, state.target_dispatch.clReleaseCommandQueue, queue);
-}
-
-static cl_int CL_API_CALL trace_clReleaseMemObject(cl_mem buffer)
-{
-	opencl_layer_runtime_state& state = lava_writer::instance().opencl_layer;
-	return release_opencl_object(OPENCL_clReleaseMemObject, state.buffer_index, state.target_dispatch.clReleaseMemObject, buffer);
-}
+#include "generated/opencl_layer_auto.inc"
 
 static cl_int initialize_opencl_layer(cl_uint num_entries, const cl_icd_dispatch* target_dispatch,
 	cl_uint* num_entries_ret, const cl_icd_dispatch** layer_dispatch_ret)
@@ -374,21 +359,7 @@ static cl_int initialize_opencl_layer(cl_uint num_entries, const cl_icd_dispatch
 	memset(&state.layer_dispatch, 0, sizeof(state.layer_dispatch));
 	memcpy(&state.target_dispatch, target_dispatch, copy_entries * sizeof(void*));
 	memcpy(&state.layer_dispatch, target_dispatch, copy_entries * sizeof(void*));
-	state.layer_dispatch.clGetPlatformIDs = trace_clGetPlatformIDs;
-	const cl_uint device_ids_entry_count = offsetof(cl_icd_dispatch, clGetDeviceIDs) / sizeof(void*) + 1;
-	if (copy_entries >= device_ids_entry_count && state.target_dispatch.clGetDeviceIDs)
-	{
-		state.layer_dispatch.clGetDeviceIDs = trace_clGetDeviceIDs;
-	}
-	if (state.target_dispatch.clCreateContext) state.layer_dispatch.clCreateContext = trace_clCreateContext;
-	if (state.target_dispatch.clCreateCommandQueue) state.layer_dispatch.clCreateCommandQueue = trace_clCreateCommandQueue;
-	if (state.target_dispatch.clCreateCommandQueueWithProperties) state.layer_dispatch.clCreateCommandQueueWithProperties = trace_clCreateCommandQueueWithProperties;
-	if (state.target_dispatch.clCreateBuffer) state.layer_dispatch.clCreateBuffer = trace_clCreateBuffer;
-	if (state.target_dispatch.clEnqueueWriteBuffer) state.layer_dispatch.clEnqueueWriteBuffer = trace_clEnqueueWriteBuffer;
-	if (state.target_dispatch.clEnqueueReadBuffer) state.layer_dispatch.clEnqueueReadBuffer = trace_clEnqueueReadBuffer;
-	if (state.target_dispatch.clReleaseContext) state.layer_dispatch.clReleaseContext = trace_clReleaseContext;
-	if (state.target_dispatch.clReleaseCommandQueue) state.layer_dispatch.clReleaseCommandQueue = trace_clReleaseCommandQueue;
-	if (state.target_dispatch.clReleaseMemObject) state.layer_dispatch.clReleaseMemObject = trace_clReleaseMemObject;
+	install_opencl_wrappers(state, copy_entries);
 	state.known_platform_count.store(UINT32_MAX, std::memory_order_relaxed);
 	state.initialized.store(true, std::memory_order_release);
 

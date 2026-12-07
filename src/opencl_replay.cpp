@@ -203,27 +203,7 @@ void opencl_replay_state::execute(uint16_t call, const opencl_api_packet& packet
 		}
 		break;
 	}
-	case OPENCL_clReleaseMemObject:
-	{
-		const cl_mem buffer = opencl_replay_handle(buffers, packet.buffer_index, "buffer");
-		check_opencl_result(name, load<decltype(&clReleaseMemObject)>(name)(buffer));
-		buffers.erase(packet.buffer_index);
-		break;
-	}
-	case OPENCL_clReleaseCommandQueue:
-	{
-		const cl_command_queue queue = opencl_replay_handle(queues, packet.queue_index, "queue");
-		check_opencl_result(name, load<decltype(&clReleaseCommandQueue)>(name)(queue));
-		queues.erase(packet.queue_index);
-		break;
-	}
-	case OPENCL_clReleaseContext:
-	{
-		const cl_context context = opencl_replay_handle(contexts, packet.context_index, "context");
-		check_opencl_result(name, load<decltype(&clReleaseContext)>(name)(context));
-		contexts.erase(packet.context_index);
-		break;
-	}
+#include "generated/opencl_replay_auto.inc"
 	}
 }
 
@@ -254,15 +234,7 @@ static void read_opencl_object_call(lava_file_reader& reader, uint16_t call, ope
 		packet.offset = reader.read_uint64_t();
 		packet.size = reader.read_uint64_t();
 		break;
-	case OPENCL_clReleaseMemObject:
-		packet.buffer_index = reader.read_uint32_t();
-		break;
-	case OPENCL_clReleaseCommandQueue:
-		packet.queue_index = reader.read_uint32_t();
-		break;
-	case OPENCL_clReleaseContext:
-		packet.context_index = reader.read_uint32_t();
-		break;
+#include "generated/opencl_read_auto.inc"
 	default:
 		ABORT("OpenCL packet decoder does not support %s", opencl_get_function_name(call));
 	}

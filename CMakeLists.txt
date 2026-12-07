@@ -307,6 +307,8 @@ add_custom_command(
 	${SRC_ROOT}/generated/read_auto.h ${SRC_ROOT}/generated/write_auto.h ${SRC_ROOT}/generated/util_auto.cpp ${SRC_ROOT}/generated/util_auto.h ${SRC_ROOT}/generated/vk_wrapper_auto.h
 	${SRC_ROOT}/generated/vk_wrapper_auto.cpp ${SRC_ROOT}/generated/write_resource_auto.cpp ${SRC_ROOT}/generated/write_resource_auto.h
 	${SRC_ROOT}/generated/opencl_auto.cpp ${SRC_ROOT}/generated/opencl_auto.h
+	${SRC_ROOT}/generated/opencl_layer_auto.inc ${SRC_ROOT}/generated/opencl_read_auto.inc
+	${SRC_ROOT}/generated/opencl_replay_auto.inc
 	${SRC_ROOT}/generated/litert_lm_auto.cpp ${SRC_ROOT}/generated/litert_lm_auto.h
 	${SRC_ROOT}/generated/litert_lm_passthrough_auto.cpp
 	${SRC_ROOT}/generated/litert_lm_conversation_write.inc ${SRC_ROOT}/generated/litert_lm_conversation_read.inc
@@ -326,6 +328,7 @@ add_custom_command(
 	${SRC_ROOT}/scripts/util.py ${SRC_ROOT}/scripts/vk_wrapper.py ${SRC_ROOT}/scripts/vkconfig.py
 	${SRC_ROOT}/scripts/opencl.py ${SRC_ROOT}/external/tracetooltests/scripts/opencl_spec.py
 	${SRC_ROOT}/external/tracetooltests/external/OpenCL-Docs/xml/cl.xml
+	${SRC_ROOT}/external/tracetooltests/external/OpenCL-Headers/CL/cl_icd.h
 	${SRC_ROOT}/scripts/litert_lm.py ${SRC_ROOT}/scripts/litert_lm_conversation.py
 )
 
