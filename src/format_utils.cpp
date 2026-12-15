@@ -5,6 +5,7 @@
 #undef VK_USE_PLATFORM_WAYLAND_KHR
 #undef VK_USE_PLATFORM_XCB_KHR
 #undef VK_USE_PLATFORM_XLIB_KHR
+#undef VK_USE_PLATFORM_ANDROID_KHR
 #define VULKAN_H_ 1
 #include <vulkan/vulkan_format_traits.hpp>
 
