@@ -1,11 +1,19 @@
 apply plugin: 'com.android.application'
 
+def lavatubeCmakeFile = layout.projectDirectory.file("../../CMakeLists.txt")
+def lavatubeCmakeSource = providers.fileContents(lavatubeCmakeFile).asText.get()
+def lavatubeVersionMatch = lavatubeCmakeSource =~ /(?m)^\s*project\s*\(\s*lavatube\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)(?=\s|\))/
+if (!lavatubeVersionMatch.find()) {
+    throw new GradleException("Could not read the Lavatube project version from ${lavatubeCmakeFile.asFile}")
+}
+def lavatubeVersion = lavatubeVersionMatch.group(1)
+
 android {
-    namespace "org.arm.lavatube.replay"
+    namespace = "org.arm.lavatube.replay"
     compileSdkVersion rootProject.ext.compileSdkVersion
 
     if (rootProject.ext.ndkVersion != null) {
-        ndkVersion rootProject.ext.ndkVersion
+        ndkVersion = rootProject.ext.ndkVersion
     }
 
     defaultConfig {
@@ -13,7 +21,7 @@ android {
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 1
-        versionName "1.0"
+        versionName lavatubeVersion
 
         ndk {
             abiFilters(*rootProject.ext.abiFilters)
@@ -25,14 +33,15 @@ android {
                 arguments "-DANDROID_STL=c++_shared",
                           "-DANDROID_TOOLCHAIN=clang",
                           "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON",
-                          "-DNO_XCB=ON"
+                          "-DNO_XCB=ON",
+                          "-DWINDOWSYSTEM=android"
             }
         }
     }
 
     buildTypes {
         release {
-            signingConfig signingConfigs.debug
+            signingConfig = signingConfigs.debug
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
@@ -40,7 +49,7 @@ android {
 
     externalNativeBuild {
         cmake {
-            path file("../../CMakeLists.txt")
+            path lavatubeCmakeFile.asFile
         }
     }
 }
