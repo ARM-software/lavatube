@@ -1316,7 +1316,7 @@ static void output_vkGetDescriptorEXT(callback_context& cb, VkDevice device, con
 }
 
 static void note_descriptor_payload(callback_context& cb, VkDevice device, const VkDescriptorGetInfoEXT* pDescriptorInfo,
-	size_t dataSize, void* pDescriptor)
+	size_t dataSize, void* pDescriptor) REQUIRES(sync_mutex)
 {
 	if (!pDescriptorInfo || !pDescriptor || dataSize == 0) return;
 	descriptor_rewrite payload;
