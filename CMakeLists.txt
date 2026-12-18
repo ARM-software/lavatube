@@ -1026,6 +1026,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 			${PROJECT_SOURCE_DIR}/scripts/lava-capture.py $<TARGET_FILE_DIR:VkLayer_lavatube>
 			$<TARGET_FILE:lava-print> $<TARGET_FILE:lava-replay>)
 	set_tests_properties(opencl_buffer_replay_test PROPERTIES SKIP_RETURN_CODE 77)
+	add_lavatube_test(opencl_kernel_replay_test
+		COMMAND ${PYTHON_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/opencl_buffer_replay.py --kernel
+			${PROJECT_SOURCE_DIR}/scripts/lava-capture.py $<TARGET_FILE_DIR:VkLayer_lavatube>
+			$<TARGET_FILE:lava-print> $<TARGET_FILE:lava-replay>)
+	set_tests_properties(opencl_kernel_replay_test PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 add_executable(lava-print-fast src/print_fast.cpp)
 target_include_directories(lava-print-fast ${COMMON_INCLUDE})
@@ -1597,6 +1602,55 @@ if(TARGET litert-lm)
 endif()
 
 # --- layer tests ---
+
+function(opencl_layer_test test_name test_exe cl_version)
+	cmake_parse_arguments(OPENCL_TEST "" "READBACK_BYTES" "ARGS" ${ARGN})
+
+	set(target opencl_${test_exe}_v${cl_version})
+	if(NOT TARGET ${target})
+		set(tt_dir ${PROJECT_SOURCE_DIR}/external/tracetooltests)
+		add_executable(${target}
+			${tt_dir}/src/opencl_${test_exe}.cpp
+			${tt_dir}/src/opencl_common.cpp
+			${tt_dir}/src/util.cpp)
+		target_include_directories(${target} PRIVATE ${tt_dir} ${tt_dir}/include
+			${tt_dir}/external/OpenCL-Headers)
+		target_compile_definitions(${target} PRIVATE CL_TARGET_OPENCL_VERSION=${cl_version})
+		target_compile_options(${target} PRIVATE -UNDEBUG)
+		target_link_libraries(${target} PRIVATE ${LAVATUBE_OPENCL_TEST_LIBRARY} Threads::Threads)
+	endif()
+
+	set(test_id opencl_layer_test_${test_name})
+	set(work_dir ${CMAKE_CURRENT_BINARY_DIR}/${test_id})
+	set(trace_file ${work_dir}/${test_name}.api)
+	set(driver ${PYTHON_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/opencl_workload.py)
+	file(MAKE_DIRECTORY "${work_dir}")
+
+	add_lavatube_test(${test_id} COMMAND ${driver} capture "${trace_file}"
+		$<TARGET_FILE:${target}> ${OPENCL_TEST_ARGS})
+	add_lavatube_test(${test_id}_replay COMMAND ${driver} replay "${trace_file}"
+		$<TARGET_FILE:lava-replay> "${OPENCL_TEST_READBACK_BYTES}")
+	set_tests_properties(${test_id} ${test_id}_replay PROPERTIES
+		WORKING_DIRECTORY "${work_dir}"
+		ENVIRONMENT "POCL_CACHE_DIR=${work_dir}/pocl-cache"
+		LABELS opencl
+		SKIP_RETURN_CODE 77)
+	set_tests_properties(${test_id} PROPERTIES
+		FIXTURES_SETUP ${test_id}
+		ENVIRONMENT "LAVATUBE_DESTINATION=${trace_file};POCL_CACHE_DIR=${work_dir}/pocl-cache;TOOLSTEST_NULL_RUN=0"
+		ENVIRONMENT_MODIFICATION "OPENCL_LAYERS=path_list_prepend:$<TARGET_FILE:VkLayer_lavatube>")
+	set_tests_properties(${test_id}_replay PROPERTIES
+		FIXTURES_REQUIRED ${test_id}
+		ENVIRONMENT_MODIFICATION "OPENCL_LAYERS=unset:")
+endfunction()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT NO_TRACETOOLTESTS)
+	find_library(LAVATUBE_OPENCL_TEST_LIBRARY NAMES OpenCL libOpenCL.so.1)
+	if(LAVATUBE_OPENCL_TEST_LIBRARY)
+		find_package(Threads REQUIRED)
+		opencl_layer_test(basic_1 basic_1 100 READBACK_BYTES 4096 ARGS --cpu)
+	endif()
+endif()
 
 function(model_layer_test test_name test_exe)
 	if (NOT GPU_MODEL STREQUAL "")

@@ -9,6 +9,7 @@
 
 #include <atomic>
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cstdlib>
 #include <limits>
@@ -969,9 +970,9 @@ void usage()
 	printf("-d/--debug level       Set debug level [0,1,2,3]\n");
 #endif
 	printf("-o/--logfile FILE      Output log output to the given file\n");
-	printf("-D/--device #          Select physical device to use (by index value)\n");
-	printf("-G/--gpu               Use the GPU, fails if not available\n");
-	printf("-C/--cpu               Use a CPU software rasterizer as your GPU, fails if not available\n");
+	printf("-D/--device #          Select a replay device by zero-based index\n");
+	printf("-G/--gpu               Require a GPU replay device\n");
+	printf("-C/--cpu               Require a CPU replay device\n");
 	printf("-V/--validate          Enable validation layers\n");
 	printf("-f/--frames start end  Select a measurement frame range\n");
 #ifdef VK_USE_PLATFORM_ANDROID_KHR
@@ -2052,7 +2053,15 @@ int lava_replay_main(int argc, char **argv)
 		}
 		else if (match(argv[i], "-D", "--device", remaining))
 		{
-			p__device = get_int(argv[++i], remaining);
+			if (!remaining) DIE("--device requires a device index");
+			const char* value = argv[++i];
+			remaining--;
+			const char* value_end = value + strlen(value);
+			const auto result = std::from_chars(value, value_end, p__device);
+			if (result.ec != std::errc() || result.ptr != value_end)
+			{
+				DIE("Invalid device index: %s", value);
+			}
 		}
 		else if (match(argv[i], "-P", "--port", remaining))
 		{
@@ -2225,6 +2234,7 @@ int lava_replay_main(int argc, char **argv)
 	if (p__realimages > 0 && !p__virtualswap) DIE("Setting the number of virtual images can only be done with a virtual swapchain!");
 	if (p__realpresentmode != VK_PRESENT_MODE_MAX_ENUM_KHR && !p__virtualswap) DIE("Changing present mode can only be used with a virtual swapchain!");
 	if (p__cpu && p__gpu) DIE("Cannot use both --cpu/-C and --gpu/-G at the same time!");
+	if (p__device < -1) DIE("Device index must be nonnegative, or -1 for automatic selection");
 	if (screenshot_prefix_set && screenshot_ranges.empty()) DIE("The --screenshot-prefix option requires --screenshots");
 	if (!screenshot_ranges.empty() && !p__virtualswap) DIE("The --screenshots option currently only supports the virtual/offscreen swapchain path");
 	if (!screenshot_ranges.empty() && p__blackhole) DIE("The --screenshots option cannot be used together with --blackhole");

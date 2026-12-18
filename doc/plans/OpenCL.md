@@ -39,9 +39,25 @@
 ## Replay
 
 - We want to replay both APIs with a single replayer binary.
-- The buffer round trip assumes the same loader and device ordering, explicit
-  device selection, a default in-order queue and blocking transfers without
-  event dependencies.
+- Replay searches all available OpenCL platforms for the captured device
+  model. It can use a different device when there is a single compatible
+  candidate with the same device type and byte order and the required
+  compiler support. Regenerate traces captured without device identity.
+- `--gpu` and `--cpu` select the replay device class, including when it
+  differs from capture. `-D` selects a zero-based index in the replay host's
+  list of OpenCL devices, in platform and device enumeration order. When
+  combined with `--gpu` or `--cpu`, the indexed device must match that class.
+- The buffer round trip uses explicit device selection, a default in-order
+  queue and blocking transfers without event dependencies.
+- `opencl_basic_1` also exercises source-program builds and kernel dispatch.
+  Capture needs driver-provided kernel argument metadata to distinguish
+  buffers from scalar data. Replay sends context notifications to its log.
+- On PoCL, the default replay sandbox can reuse the cache populated during
+  capture. When replaying the `opencl_basic_1` CTest trace manually, point
+  `POCL_CACHE_DIR` at the `pocl-cache` directory beside the trace.
+  A cold kernel cache needs an external linker on the tested PoCL build.
+  For trusted local traces,
+  `lava-replay --sandbox 1` allows that linker to run.
 
 ## Multi-threading
 

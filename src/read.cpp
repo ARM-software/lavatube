@@ -606,8 +606,19 @@ static Json::Value params_packet_json(const callback_context& cb)
 			if (opencl.device_index != CONTAINER_INVALID_INDEX) params["device"] = opencl.device_index;
 			if (opencl.queue_index != CONTAINER_INVALID_INDEX) params["queue"] = opencl.queue_index;
 			if (opencl.buffer_index != CONTAINER_INVALID_INDEX) params["buffer"] = opencl.buffer_index;
+			if (opencl.program_index != CONTAINER_INVALID_INDEX) params["program"] = opencl.program_index;
+			if (opencl.kernel_index != CONTAINER_INVALID_INDEX) params["kernel"] = opencl.kernel_index;
 			switch (cb.reader.current.call_id)
 			{
+			case OPENCL_clCreateContext:
+				if (!opencl.context_device.name.empty())
+				{
+					params["device_name"] = opencl.context_device.name;
+					params["platform_name"] = opencl.context_device.platform_name;
+					params["device_type"] = (Json::UInt64)opencl.context_device.type;
+					params["vendor_id"] = opencl.context_device.vendor_id;
+				}
+				break;
 			case OPENCL_clCreateBuffer:
 				params["flags"] = (Json::UInt64)opencl.flags;
 				params["size"] = (Json::UInt64)opencl.size;
@@ -616,6 +627,32 @@ static Json::Value params_packet_json(const callback_context& cb)
 			case OPENCL_clEnqueueReadBuffer:
 				params["offset"] = (Json::UInt64)opencl.offset;
 				params["size"] = (Json::UInt64)opencl.size;
+				break;
+			case OPENCL_clSetKernelArg:
+				params["arg_index"] = opencl.arg_index;
+				params["size"] = (Json::UInt64)opencl.size;
+				switch (opencl.arg_kind)
+				{
+				case opencl_kernel_arg_kind::scalar: params["arg_kind"] = "scalar"; break;
+				case opencl_kernel_arg_kind::buffer: params["arg_kind"] = "buffer"; break;
+				case opencl_kernel_arg_kind::local: params["arg_kind"] = "local"; break;
+				default: params["arg_kind"] = "unsupported"; break;
+				}
+				break;
+			case OPENCL_clEnqueueNDRangeKernel:
+				params["work_dim"] = opencl.work_dim;
+				if (opencl.supported && opencl.result == 0)
+				{
+					params["global_work_size"] = Json::arrayValue;
+					params["global_work_offset"] = opencl.flags & 1 ? Json::arrayValue : Json::nullValue;
+					params["local_work_size"] = opencl.flags & 2 ? Json::arrayValue : Json::nullValue;
+					for (uint32_t i = 0; i < opencl.work_dim; i++)
+					{
+						params["global_work_size"].append((Json::UInt64)opencl.global_size[i]);
+						if (opencl.flags & 1) params["global_work_offset"].append((Json::UInt64)opencl.global_offset[i]);
+						if (opencl.flags & 2) params["local_work_size"].append((Json::UInt64)opencl.local_size[i]);
+					}
+				}
 				break;
 			}
 			params["supported"] = opencl.supported;

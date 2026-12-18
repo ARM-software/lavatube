@@ -30,6 +30,8 @@
 #include <type_traits>
 #include <cstddef>
 
+enum class opencl_kernel_arg_kind : uint8_t { unsupported, scalar, buffer, local };
+
 // Basically just assuming this will be fixed in later versions of the standard and that existing
 // implementations will continue doing the only sensible thing here.
 #pragma GCC diagnostic ignored "-Winvalid-offsetof"

@@ -3,14 +3,15 @@
 #include <cstring>
 
 #include "write.h"
+#include "opencl_device.h"
 
-static lava_file_writer& begin_opencl_call(lava_writer& instance, opencl_function_id call)
+static lava_file_writer& begin_opencl_call(lava_writer& instance, opencl_function_id call, uint32_t flags = 0)
 {
 	instance.ensure_started(get_trace_path("opencl"));
 	lava_file_writer& writer = instance.file_writer();
 	writer.begin_packet(PACKET_OPENCL_API_CALL);
 	writer.write_uint16_t(OPENCL_DICTIONARY_BASE + call);
-	writer.write_uint32_t(0);
+	writer.write_uint32_t(flags);
 	writer.current.call_id = call;
 	writer.current.frame = instance.global_frame.load(std::memory_order_relaxed);
 	return writer;
@@ -176,10 +177,10 @@ static cl_int CL_API_CALL trace_clGetDeviceIDs(cl_platform_id platform, cl_devic
 	return result;
 }
 
-static lava_file_writer& begin_opencl_object_call(opencl_function_id call)
+static lava_file_writer& begin_opencl_object_call(opencl_function_id call, uint32_t flags = 0)
 {
 	lava_writer& instance = lava_writer::instance();
-	lava_file_writer& writer = begin_opencl_call(instance, call);
+	lava_file_writer& writer = begin_opencl_call(instance, call, flags);
 	instance.opencl_layer.object_calls.fetch_add(1, std::memory_order_relaxed);
 	return writer;
 }
@@ -219,13 +220,33 @@ static cl_context CL_API_CALL trace_clCreateContext(const cl_context_properties*
 		notify, user_data, error ? error : &result);
 	if (error) result = *error;
 
-	lava_file_writer& writer = begin_opencl_object_call(OPENCL_clCreateContext);
 	const uint32_t device = num_devices == 1 && devices && result == CL_SUCCESS
 		? opencl_index(state.device_index, devices[0]) : CONTAINER_INVALID_INDEX;
+	// Replay substitutes a diagnostic callback for notifications without application state.
+	bool supported = num_devices == 1 && devices && !user_data && (!properties || !properties[0]);
+	opencl_device_info info;
+	if (supported && result == CL_SUCCESS)
+	{
+		supported = device != CONTAINER_INVALID_INDEX
+			&& query_opencl_device_info(devices[0], state.target_dispatch.clGetDeviceInfo,
+				state.target_dispatch.clGetPlatformInfo, info);
+	}
+
+	lava_file_writer& writer = begin_opencl_object_call(OPENCL_clCreateContext, notify != nullptr);
 	writer.write_uint32_t(device);
 	writer.write_uint32_t(track_opencl_object(state.context_index, context, writer.current));
-	const bool supported = num_devices == 1 && devices && !notify && !user_data && (!properties || !properties[0]);
-	end_opencl_object_call(writer, supported, result);
+	writer.write_uint8_t(supported);
+	writer.write_int32_t(result);
+	if (supported && result == CL_SUCCESS)
+	{
+		writer.write_uint64_t(info.type);
+		writer.write_uint32_t(info.vendor_id);
+		writer.write_uint8_t(info.little_endian);
+		writer.write_uint8_t(info.compiler_available);
+		writer.write_string(info.name);
+		writer.write_string(info.platform_name);
+	}
+	writer.end_packet();
 	return context;
 }
 
@@ -277,6 +298,21 @@ static cl_mem CL_API_CALL trace_clCreateBuffer(cl_context context, cl_mem_flags 
 	return buffer;
 }
 
+static void write_opencl_data_call(lava_file_writer& writer, size_t size, const void* data,
+	bool supported, cl_int result)
+{
+	// Packet size includes the header and is represented as a uint32_t.
+	supported = supported && size <= UINT32_MAX - 64;
+	writer.write_uint64_t(size);
+	writer.write_uint8_t(supported);
+	writer.write_int32_t(result);
+	if (supported && result == CL_SUCCESS && size)
+	{
+		writer.write_array(static_cast<const uint8_t*>(data), size);
+	}
+	writer.end_packet();
+}
+
 static void record_opencl_transfer(opencl_function_id call, cl_command_queue queue, cl_mem buffer,
 	cl_bool blocking, size_t offset, size_t size, const void* data, cl_uint num_events,
 	const cl_event* wait_list, cl_event* event, cl_int result)
@@ -286,14 +322,8 @@ static void record_opencl_transfer(opencl_function_id call, cl_command_queue que
 	writer.write_uint32_t(opencl_index(state.queue_index, queue));
 	writer.write_uint32_t(opencl_index(state.buffer_index, buffer));
 	writer.write_uint64_t(offset);
-	writer.write_uint64_t(size);
-	// The packet size includes the transfer data and is represented as a uint32_t.
-	const bool supported = blocking == CL_TRUE && !num_events && !wait_list && !event && data
-		&& size <= UINT32_MAX - 64;
-	writer.write_uint8_t(supported);
-	writer.write_int32_t(result);
-	if (supported && result == CL_SUCCESS) writer.write_array(static_cast<const uint8_t*>(data), size);
-	writer.end_packet();
+	const bool supported = blocking == CL_TRUE && !num_events && !wait_list && !event && data;
+	write_opencl_data_call(writer, size, data, supported, result);
 }
 
 static cl_int CL_API_CALL trace_clEnqueueWriteBuffer(cl_command_queue queue, cl_mem buffer, cl_bool blocking,
@@ -315,6 +345,159 @@ static cl_int CL_API_CALL trace_clEnqueueReadBuffer(cl_command_queue queue, cl_m
 		offset, size, data, num_events, wait_list, event);
 	record_opencl_transfer(OPENCL_clEnqueueReadBuffer, queue, buffer, blocking, offset, size, data,
 		num_events, wait_list, event, result);
+	return result;
+}
+
+static cl_program CL_API_CALL trace_clCreateProgramWithSource(cl_context context, cl_uint count,
+	const char** strings, const size_t* lengths, cl_int* error)
+{
+	opencl_layer_runtime_state& state = lava_writer::instance().opencl_layer;
+	cl_int result;
+	cl_program program = state.target_dispatch.clCreateProgramWithSource(
+		context, count, strings, lengths, error ? error : &result);
+	if (error) result = *error;
+	const char* source = result == CL_SUCCESS && count == 1 ? strings[0] : nullptr;
+	const size_t size = source ? (lengths && lengths[0] ? lengths[0] : strlen(source)) : 0;
+
+	lava_file_writer& writer = begin_opencl_object_call(OPENCL_clCreateProgramWithSource);
+	writer.write_uint32_t(opencl_index(state.context_index, context));
+	writer.write_uint32_t(track_opencl_object(state.program_index, program, writer.current));
+	write_opencl_data_call(writer, size, source, source != nullptr, result);
+	return program;
+}
+
+static cl_int CL_API_CALL trace_clBuildProgram(cl_program program, cl_uint num_devices, const cl_device_id* devices,
+	const char* options, void (CL_CALLBACK* notify)(cl_program, void*), void* user_data)
+{
+	opencl_layer_runtime_state& state = lava_writer::instance().opencl_layer;
+	const cl_int result = state.target_dispatch.clBuildProgram(program, num_devices, devices, options, notify, user_data);
+	lava_file_writer& writer = begin_opencl_object_call(OPENCL_clBuildProgram);
+	writer.write_uint32_t(opencl_index(state.program_index, program));
+	const bool supported = !num_devices && !devices && !notify && !user_data;
+	const size_t size = supported && result == CL_SUCCESS && options ? strlen(options) : 0;
+	write_opencl_data_call(writer, size, options, supported, result);
+	return result;
+}
+
+static cl_kernel CL_API_CALL trace_clCreateKernel(cl_program program, const char* name, cl_int* error)
+{
+	opencl_layer_runtime_state& state = lava_writer::instance().opencl_layer;
+	cl_int result;
+	cl_kernel kernel = state.target_dispatch.clCreateKernel(program, name, error ? error : &result);
+	if (error) result = *error;
+	lava_file_writer& writer = begin_opencl_object_call(OPENCL_clCreateKernel);
+	writer.write_uint32_t(opencl_index(state.program_index, program));
+	writer.write_uint32_t(track_opencl_object(state.kernel_index, kernel, writer.current));
+	const size_t size = result == CL_SUCCESS && name ? strlen(name) : 0;
+	write_opencl_data_call(writer, size, name, size != 0, result);
+	return kernel;
+}
+
+static opencl_kernel_arg_kind get_opencl_arg_kind(const cl_icd_dispatch& dispatch, cl_kernel kernel, cl_uint index)
+{
+	if (!dispatch.clGetKernelArgInfo) return opencl_kernel_arg_kind::unsupported;
+	cl_kernel_arg_address_qualifier address;
+	if (dispatch.clGetKernelArgInfo(kernel, index, CL_KERNEL_ARG_ADDRESS_QUALIFIER,
+		sizeof(address), &address, nullptr) != CL_SUCCESS)
+	{
+		return opencl_kernel_arg_kind::unsupported;
+	}
+	switch (address)
+	{
+	case CL_KERNEL_ARG_ADDRESS_GLOBAL:
+	case CL_KERNEL_ARG_ADDRESS_CONSTANT:
+		return opencl_kernel_arg_kind::buffer;
+	case CL_KERNEL_ARG_ADDRESS_LOCAL:
+		return opencl_kernel_arg_kind::local;
+	case CL_KERNEL_ARG_ADDRESS_PRIVATE:
+	{
+		char type[128];
+		if (dispatch.clGetKernelArgInfo(kernel, index, CL_KERNEL_ARG_TYPE_NAME,
+			sizeof(type), type, nullptr) == CL_SUCCESS && strcmp(type, "sampler_t") != 0)
+		{
+			return opencl_kernel_arg_kind::scalar;
+		}
+		break;
+	}
+	}
+	return opencl_kernel_arg_kind::unsupported;
+}
+
+static cl_int CL_API_CALL trace_clSetKernelArg(cl_kernel kernel, cl_uint index, size_t size, const void* value)
+{
+	opencl_layer_runtime_state& state = lava_writer::instance().opencl_layer;
+	const cl_int result = state.target_dispatch.clSetKernelArg(kernel, index, size, value);
+	const opencl_kernel_arg_kind kind = result == CL_SUCCESS
+		? get_opencl_arg_kind(state.target_dispatch, kernel, index) : opencl_kernel_arg_kind::unsupported;
+	uint32_t buffer_index = CONTAINER_INVALID_INDEX;
+	bool supported = false;
+	switch (kind)
+	{
+	case opencl_kernel_arg_kind::buffer:
+		if (size == sizeof(cl_mem))
+		{
+			cl_mem buffer = nullptr;
+			if (value) memcpy(&buffer, value, sizeof(buffer));
+			buffer_index = opencl_index(state.buffer_index, buffer);
+			supported = buffer_index != CONTAINER_INVALID_INDEX;
+		}
+		break;
+	case opencl_kernel_arg_kind::scalar:
+		supported = value && size;
+		break;
+	case opencl_kernel_arg_kind::local:
+		supported = !value && size;
+		break;
+	case opencl_kernel_arg_kind::unsupported:
+		break;
+	}
+
+	lava_file_writer& writer = begin_opencl_object_call(OPENCL_clSetKernelArg);
+	writer.write_uint32_t(opencl_index(state.kernel_index, kernel));
+	writer.write_uint32_t(index);
+	writer.write_uint8_t(static_cast<uint8_t>(kind));
+	writer.write_uint32_t(buffer_index);
+	writer.write_uint64_t(size);
+	const size_t data_size = kind == opencl_kernel_arg_kind::scalar ? size : 0;
+	write_opencl_data_call(writer, data_size, value, supported, result);
+	return result;
+}
+
+static cl_int CL_API_CALL trace_clEnqueueNDRangeKernel(cl_command_queue queue, cl_kernel kernel, cl_uint work_dim,
+	const size_t* global_offset, const size_t* global_size, const size_t* local_size, cl_uint num_events,
+	const cl_event* wait_list, cl_event* event)
+{
+	opencl_layer_runtime_state& state = lava_writer::instance().opencl_layer;
+	const cl_int result = state.target_dispatch.clEnqueueNDRangeKernel(queue, kernel, work_dim,
+		global_offset, global_size, local_size, num_events, wait_list, event);
+	lava_file_writer& writer = begin_opencl_object_call(OPENCL_clEnqueueNDRangeKernel);
+	writer.write_uint32_t(opencl_index(state.queue_index, queue));
+	writer.write_uint32_t(opencl_index(state.kernel_index, kernel));
+	writer.write_uint32_t(work_dim);
+	writer.write_uint8_t((global_offset ? 1 : 0) | (local_size ? 2 : 0));
+	const bool supported = work_dim > 0 && work_dim <= 3 && global_size && !num_events && !wait_list && !event;
+	writer.write_uint8_t(supported);
+	writer.write_int32_t(result);
+	if (supported && result == CL_SUCCESS)
+	{
+		for (cl_uint i = 0; i < work_dim; i++)
+		{
+			if (global_offset) writer.write_uint64_t(global_offset[i]);
+			writer.write_uint64_t(global_size[i]);
+			if (local_size) writer.write_uint64_t(local_size[i]);
+		}
+	}
+	writer.end_packet();
+	return result;
+}
+
+static cl_int CL_API_CALL trace_clFinish(cl_command_queue queue)
+{
+	opencl_layer_runtime_state& state = lava_writer::instance().opencl_layer;
+	const cl_int result = state.target_dispatch.clFinish(queue);
+	lava_file_writer& writer = begin_opencl_object_call(OPENCL_clFinish);
+	writer.write_uint32_t(opencl_index(state.queue_index, queue));
+	end_opencl_object_call(writer, true, result);
 	return result;
 }
 

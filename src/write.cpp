@@ -896,6 +896,8 @@ void lava_writer::finish()
 	opencl_layer.context_index.clear();
 	opencl_layer.queue_index.clear();
 	opencl_layer.buffer_index.clear();
+	opencl_layer.program_index.clear();
+	opencl_layer.kernel_index.clear();
 	opencl_layer.object_calls.store(0, std::memory_order_relaxed);
 	opencl_layer.platform_id_calls.store(0, std::memory_order_relaxed);
 	opencl_layer.device_id_calls.store(0, std::memory_order_relaxed);

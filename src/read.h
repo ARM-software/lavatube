@@ -21,6 +21,7 @@
 #include "lavatube.h"
 #include "filereader.h"
 #include "jsoncpp/json/value.h"
+#include "opencl_device.h"
 #include "replay_screenshot.h"
 
 class lava_file_reader;
@@ -130,6 +131,16 @@ struct opencl_api_packet
 	uint32_t context_index = CONTAINER_INVALID_INDEX;
 	uint32_t queue_index = CONTAINER_INVALID_INDEX;
 	uint32_t buffer_index = CONTAINER_INVALID_INDEX;
+	uint32_t program_index = CONTAINER_INVALID_INDEX;
+	uint32_t kernel_index = CONTAINER_INVALID_INDEX;
+	uint32_t arg_index = 0;
+	opencl_kernel_arg_kind arg_kind = opencl_kernel_arg_kind::unsupported;
+	uint32_t work_dim = 0;
+	uint64_t global_offset[3] = {};
+	uint64_t global_size[3] = {};
+	uint64_t local_size[3] = {};
+	bool context_notify = false;
+	opencl_device_info context_device;
 	uint64_t flags = 0;
 	uint64_t size = 0;
 	uint64_t offset = 0;
@@ -156,6 +167,13 @@ struct opencl_api_packet
 		context_index = CONTAINER_INVALID_INDEX;
 		queue_index = CONTAINER_INVALID_INDEX;
 		buffer_index = CONTAINER_INVALID_INDEX;
+		program_index = CONTAINER_INVALID_INDEX;
+		kernel_index = CONTAINER_INVALID_INDEX;
+		arg_index = 0;
+		arg_kind = opencl_kernel_arg_kind::unsupported;
+		work_dim = 0;
+		context_notify = false;
+		context_device = {};
 		flags = 0;
 		size = 0;
 		offset = 0;

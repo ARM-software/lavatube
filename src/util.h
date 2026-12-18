@@ -94,7 +94,7 @@ extern uint_fast8_t p__dedicated_buffer;
 extern uint_fast8_t p__dedicated_image;
 extern uint_fast8_t p__cpu;
 extern uint_fast8_t p__gpu;
-extern int_fast8_t p__device;
+extern int p__device;
 extern EXPORT uint_fast8_t p__debug_level;
 extern uint_fast8_t p__validation;
 extern uint_fast8_t p__swapchains;

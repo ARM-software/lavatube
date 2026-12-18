@@ -128,6 +128,8 @@ struct opencl_layer_runtime_state
 	trace_remap<cl_context, trackable> context_index;
 	trace_remap<cl_command_queue, trackable> queue_index;
 	trace_remap<cl_mem, trackable> buffer_index;
+	trace_remap<cl_program, trackable> program_index;
+	trace_remap<cl_kernel, trackable> kernel_index;
 	std::atomic_uint_fast64_t object_calls { 0 };
 	std::atomic_uint_fast64_t platform_id_calls { 0 };
 	std::atomic_uint_fast64_t device_id_calls { 0 };
