@@ -8,7 +8,7 @@
 #include <cstdlib>
 #include <cstddef>
 #include <cstdio>
-#include "spirv-simulator/framework/spirv_simulator.hpp"
+#include <spirv_simulator.hpp>
 
 #include "execute_commands.h"
 

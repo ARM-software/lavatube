@@ -114,8 +114,25 @@ set(RUN_MODEL_TEST ${CMAKE_CURRENT_SOURCE_DIR}/cmake/run_model_test.sh)
 
 # --- spirv-simulator ---
 
-message(STATUS "Configuring spirv-simulator")
-add_subdirectory(external/spirv-simulator ${CMAKE_BINARY_DIR}/spirv-simulator)
+set(SPIRV_SIM "" CACHE PATH "Path to a local SPIR-V simulator checkout")
+if(SPIRV_SIM STREQUAL "")
+    set(SPIRV_SIM "$ENV{SPIRV_SIM}")
+endif()
+if(SPIRV_SIM STREQUAL "")
+    set(SPIRV_SIM "${THIRD_PARTY_DIR}/spirv-simulator")
+endif()
+get_filename_component(SPIRV_SIM "${SPIRV_SIM}" ABSOLUTE BASE_DIR "${PROJECT_SOURCE_DIR}")
+
+# Let the new checkout select its bundled SPIRV-Tools when switching sources.
+if(DEFINED spirv_simulator_SOURCE_DIR AND NOT SPIRV_SIM STREQUAL spirv_simulator_SOURCE_DIR
+   AND SPIRV_TOOLS_DIR STREQUAL "${spirv_simulator_SOURCE_DIR}/external/SPIRV-Tools")
+    if(SPIRV-Headers_SOURCE_DIR STREQUAL "${SPIRV_TOOLS_DIR}/external/spirv-headers")
+        unset(SPIRV-Headers_SOURCE_DIR CACHE)
+    endif()
+    unset(SPIRV_TOOLS_DIR CACHE)
+endif()
+message(STATUS "Configuring spirv-simulator from ${SPIRV_SIM}")
+add_subdirectory("${SPIRV_SIM}" "${CMAKE_BINARY_DIR}/spirv-simulator")
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(spirv_simulator_lib PRIVATE $<$<CONFIG:Debug>:-Og>)
     if(TARGET SPIRV-Tools-static)
