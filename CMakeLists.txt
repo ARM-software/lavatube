@@ -76,6 +76,16 @@ set(THIRD_PARTY_DIR ${SRC_ROOT}/external)
 set(PYTHON_EXECUTABLE python3)
 set(CMAKE_MODULE_PATH ${CMAKE_MODULE_PATH} "${PROJECT_SOURCE_DIR}/cmake")
 set(LAYER_NAME VkLayer_lavatube)
+
+foreach(vulkan_headers_file IN ITEMS include/vulkan/vulkan.h registry/vk.xml)
+    set(required_file "external/tracetooltests/external/Vulkan-Headers/${vulkan_headers_file}")
+    if(NOT EXISTS "${PROJECT_SOURCE_DIR}/${required_file}")
+        message(FATAL_ERROR
+            "Missing required Vulkan-Headers file: ${required_file}. "
+            "Run git submodule update --init --recursive in a Git checkout, or use a complete source tarball.")
+    endif()
+endforeach()
+
 find_package(PkgConfig REQUIRED)
 
 if(NOT ${NO_XCB})
@@ -92,10 +102,6 @@ elseif(ANDROID)
 else()
     set(XCB_ENABLE "")
     message(STATUS "XCB, X11 and Wayland support not added")
-endif()
-
-if(NOT EXISTS "${PROJECT_SOURCE_DIR}/external/tracetooltests/external/Vulkan-Headers/.git")
-    message(SEND_ERROR "git submodules not available. Please run: git submodule update --init --recursive")
 endif()
 
 if(SANITIZE)
