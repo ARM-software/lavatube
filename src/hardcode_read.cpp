@@ -179,7 +179,33 @@ static void replay_queue_frame_boundary(trackedqueue& queue_data, const void* sp
 	queue_data.replay_frame_boundaries.push_back({ replay_frame_boundary_image_index(boundary), advance_frame });
 }
 
-static bool replay_capture_frame_boundary_image(lava_file_reader& reader, const trackedqueue& queue_data, VkQueue queue, uint32_t frame, uint32_t image_index)
+static std::string screenshot_version(int major, int minor, int patch)
+{
+	return std::to_string(major) + "." + std::to_string(minor) + "." + std::to_string(patch);
+}
+
+static Json::Value screenshot_metadata(const lava_file_reader& reader, const char* boundary_type)
+{
+	Json::Value metadata;
+	metadata["boundary_type"] = boundary_type;
+	metadata["boundary_call"] = vulkan_get_function_name(reader.current.call_id);
+	Json::Value& provenance = metadata["provenance"];
+	provenance["file"] = reader.parent->packed_file();
+	provenance["replay_version"] = screenshot_version(LAVATUBE_VERSION_MAJOR, LAVATUBE_VERSION_MINOR, LAVATUBE_VERSION_PATCH);
+	provenance["capture_version"] = screenshot_version(reader.parent->stored_version_major, reader.parent->stored_version_minor,
+		reader.parent->stored_version_patch);
+	const time_t now = time(nullptr);
+	struct tm utc;
+	char timestamp[32];
+	if (gmtime_r(&now, &utc) && strftime(timestamp, sizeof(timestamp), "%Y-%m-%dT%H:%M:%SZ", &utc))
+	{
+		provenance["timestamp"] = timestamp;
+	}
+	return metadata;
+}
+
+static bool replay_capture_frame_boundary_image(lava_file_reader& reader, const trackedqueue& queue_data, VkQueue queue, uint32_t frame,
+	uint32_t image_index, const char* boundary_type)
 {
 	if (!reader.parent->screenshots_enabled() || !reader.parent->screenshots().is_frame_selected(frame)) return false;
 	if (image_index == CONTAINER_NULL_VALUE) return false;
@@ -202,8 +228,13 @@ static bool replay_capture_frame_boundary_image(lava_file_reader& reader, const 
 		DIE("VK_EXT_frame_boundary screenshot capture got invalid image metadata on frame %u", frame);
 	}
 	const VkImage image = index_to_VkImage.at(image_index);
-	if (!reader.parent->screenshots().capture(frame, queue_data.physicalDevice, queue_data.device, queue, queue_data.queueFamily, image,
-			image_data.currentLayout, image_data.format, image_data.extent.width, image_data.extent.height))
+	Json::Value metadata = screenshot_metadata(reader, boundary_type);
+	metadata["source"]["kind"] = "frame_boundary_image";
+	metadata["source"]["image_index"] = image_index;
+	auto& readback = reader.screenshot_readbacks.emplace_back();
+	if (!reader.parent->screenshots().submit(readback, frame, queue_data.physicalDevice, queue_data.device, queue,
+			queue_data.queueFamily, image, image_data.currentLayout, image_data.format, image_data.extent.width,
+			image_data.extent.height, std::move(metadata)))
 	{
 		DIE("Failed to capture VK_EXT_frame_boundary screenshot for frame %u", frame);
 	}
@@ -226,12 +257,9 @@ static bool replay_process_queued_frame_boundaries(lava_file_reader& reader, tra
 			DIE("VK_EXT_frame_boundary replay encountered invalid global frame state %d", completed_global_frame_raw);
 		}
 		const uint32_t completed_global_frame = static_cast<uint32_t>(completed_global_frame_raw - 1);
-		captured = replay_capture_frame_boundary_image(reader, queue_data, queue, completed_global_frame, boundary.image_index) || captured;
-		if (stop_after_frame)
-		{
-			if (reader.is_replay()) reader.parent->request_stop(queue_data.device);
-			else reader.parent->request_stop();
-		}
+		captured = replay_capture_frame_boundary_image(reader, queue_data, queue, completed_global_frame, boundary.image_index,
+			"VK_EXT_frame_boundary") || captured;
+		if (stop_after_frame) reader.stop_after_frame_boundary = true;
 	}
 	queue_data.replay_frame_boundaries.clear();
 	return captured;
@@ -305,7 +333,7 @@ static bool replay_process_android_frame_boundary(lava_file_reader& reader, VkDe
 			DIE("VK_ANDROID_frame_boundary replay encountered invalid global frame state %d", completed_global_frame_raw);
 		}
 		const uint32_t completed_global_frame = static_cast<uint32_t>(completed_global_frame_raw - 1);
-		replay_capture_frame_boundary_image(reader, *queue_data, queue, completed_global_frame, image_index);
+		replay_capture_frame_boundary_image(reader, *queue_data, queue, completed_global_frame, image_index, "vkFrameBoundaryANDROID");
 	}
 
 	return stop_after_frame;
@@ -3642,6 +3670,7 @@ static void adjust_virtual_swapchain_parameters(VkPhysicalDevice physical_device
 	}
 	s.preTransform = (surface_capabilities.supportedTransforms & surface_capabilities.currentTransform)
 		? surface_capabilities.currentTransform : s.preTransform;
+	data.real_pre_transform = s.preTransform;
 	s.compositeAlpha = (surface_capabilities.supportedCompositeAlpha & s.compositeAlpha)
 		? s.compositeAlpha : (surface_capabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR)
 		? VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR : (surface_capabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR)
@@ -3820,6 +3849,7 @@ void replay_pre_vkQueuePresentKHR(lava_file_reader& reader, VkQueue queue, VkPre
 			const uint32_t swapchainkhr_index = index_to_VkSwapchainKHR.index(pPresentInfo->pSwapchains[i]);
 			auto& data = VkSwapchainKHR_index.at(swapchainkhr_index);
 			const uint32_t stored_image_index = pPresentInfo->pImageIndices[i];
+			data.presented_trace_slot = stored_image_index;
 			assert(stored_image_index < data.acquired_real_image_indices.size());
 			const uint32_t swapchain_image_index = data.acquired_real_image_indices[stored_image_index];
 			assert(swapchain_image_index != CONTAINER_INVALID_INDEX);
@@ -3937,12 +3967,63 @@ static void cleanup_sync(VkQueue queue, uint32_t waitSemaphoreCount, const VkSem
 	assert(result == VK_SUCCESS);
 }
 
+static Json::Value screenshot_swapchain_settings(VkExtent2D extent, VkSurfaceTransformFlagBitsKHR pre_transform, VkPresentModeKHR present_mode)
+{
+	Json::Value settings;
+	settings["extent"].append(extent.width);
+	settings["extent"].append(extent.height);
+	settings["pre_transform"] = VkSurfaceTransformFlagsKHR_to_string(pre_transform);
+	settings["present_mode"] = VkPresentModeKHR_to_string(present_mode);
+	return settings;
+}
+
+static Json::Value screenshot_present_metadata(const lava_file_reader& reader, const VkPresentInfoKHR& present,
+	const trackedswapchain_replay& data, uint32_t swapchain_index, VkImage trace_image)
+{
+	Json::Value metadata = screenshot_metadata(reader, "vkQueuePresentKHR");
+	Json::Value& source = metadata["source"];
+	source["kind"] = "swapchain";
+	source["storage"] = is_noscreen() ? "offscreen_present_image" : "virtual_swapchain_image";
+	source["swapchain_index"] = swapchain_index;
+	source["swapchain_slot"] = present.pImageIndices[0];
+	source["captured_swapchain_slot"] = data.presented_trace_slot;
+	// The offscreen present image is a copy of this traced image.
+	const uint32_t image_index = index_to_VkImage.index_or_invalid(trace_image);
+	if (image_index != CONTAINER_INVALID_INDEX && image_index != CONTAINER_NULL_VALUE) source["image_index"] = image_index;
+
+	Json::Value& swapchain = metadata["swapchain"];
+	swapchain["captured"] = screenshot_swapchain_settings(data.info.imageExtent, data.info.preTransform, data.info.presentMode);
+	if (!is_noscreen())
+	{
+		swapchain["replay"] = screenshot_swapchain_settings(data.real_image_extent, data.real_pre_transform, data.real_present_mode);
+	}
+
+	const auto* regions = static_cast<const VkPresentRegionsKHR*>(find_extension(present.pNext, VK_STRUCTURE_TYPE_PRESENT_REGIONS_KHR));
+	if (regions && regions->swapchainCount > 0 && regions->pRegions)
+	{
+		const VkPresentRegionKHR& region = regions->pRegions[0];
+		Json::Value& damage = metadata["damage_regions"];
+		damage = Json::arrayValue;
+		for (uint32_t i = 0; i < region.rectangleCount; i++)
+		{
+			const VkRectLayerKHR& rect = region.pRectangles[i];
+			Json::Value item;
+			item["offset"].append(rect.offset.x);
+			item["offset"].append(rect.offset.y);
+			item["extent"].append(rect.extent.width);
+			item["extent"].append(rect.extent.height);
+			item["layer"] = rect.layer;
+			damage.append(item);
+		}
+	}
+	return metadata;
+}
+
 void replay_callback_vkQueuePresentKHR(callback_context& cb, VkQueue queue, const VkPresentInfoKHR* pPresentInfo_const)
 {
 	VkResult result = cb.result.vkresult;
 	lava_file_reader& reader = cb.reader;
 	VkPresentInfoKHR* pPresentInfo = const_cast<VkPresentInfoKHR*>(pPresentInfo_const);
-	lava::lock_guard lock(sync_mutex);
 	if (!pPresentInfo) return;
 	const uint32_t queue_index = index_to_VkQueue.index(queue);
 	trackedqueue& queue_data = VkQueue_index.at(queue_index);
@@ -3976,11 +4057,12 @@ void replay_callback_vkQueuePresentKHR(callback_context& cb, VkQueue queue, cons
 			{
 				DIE("Failed to resolve replay queue for screenshot capture");
 			}
-			if (data.virtual_images.empty() || data.next_stored_image >= data.virtual_images.size())
+			if (data.presented_trace_slot >= data.virtual_images.size())
 			{
 				DIE("No virtual swapchain image available for screenshot capture on frame %u", completed_global_frame);
 			}
-			VkImage screenshot_image = data.virtual_images[data.next_stored_image];
+			const VkImage trace_image = data.virtual_images[data.presented_trace_slot];
+			VkImage screenshot_image = trace_image;
 			if (is_virtualswapchain() && is_noscreen())
 			{
 				if (pPresentInfo->pImageIndices == nullptr)
@@ -3993,8 +4075,11 @@ void replay_callback_vkQueuePresentKHR(callback_context& cb, VkQueue queue, cons
 				}
 				screenshot_image = data.pSwapchainImages[pPresentInfo->pImageIndices[0]];
 			}
-			if (!reader.parent->screenshots().capture(completed_global_frame, queue_data.physicalDevice, data.device, queue, queue_data.queueFamily, screenshot_image,
-					VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, data.info.imageFormat, data.info.imageExtent.width, data.info.imageExtent.height))
+			auto& readback = reader.screenshot_readbacks.emplace_back();
+			if (!reader.parent->screenshots().submit(readback, completed_global_frame, queue_data.physicalDevice, data.device, queue,
+					queue_data.queueFamily, screenshot_image, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, data.info.imageFormat,
+					data.info.imageExtent.width, data.info.imageExtent.height,
+					screenshot_present_metadata(reader, *pPresentInfo, data, swapchainkhr_index, trace_image)))
 			{
 				DIE("Failed to capture screenshot for frame %u", completed_global_frame);
 			}
@@ -4514,7 +4599,6 @@ void replay_pre_vkDestroyDevice(lava_file_reader& reader, VkDevice device, const
 	if (device != VK_NULL_HANDLE)
 	{
 		wrap_vkDeviceWaitIdle(device);
-		reader.parent->screenshots().destroy_device(device);
 		const uint32_t device_index = index_to_VkDevice.index(device);
 		if (device_index != CONTAINER_INVALID_INDEX)
 		{
@@ -4586,6 +4670,7 @@ void retrace_vkFrameBoundaryANDROID(lava_file_reader& reader)
 	lava::lock_guard sync_lock(sync_mutex);
 	const bool stop_after_frame = replay_process_android_frame_boundary(reader, device, image);
 	sync_lock.unlock();
+	reader.finish_screenshot_readbacks();
 	callback_context cb_context{ reader };
 	for (auto* c : vkFrameBoundaryANDROID_callbacks) c(cb_context, device, semaphore, image);
 	if (reader.parent->print_packets && print_params_requested(cb_context)) print_params_publish(cb_context, json_params_vkFrameBoundaryANDROID(cb_context, device, semaphore, image));

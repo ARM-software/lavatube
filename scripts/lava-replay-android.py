@@ -175,8 +175,11 @@ def clean_run_outputs(adb, serial):
 		name = name.strip()
 		if "/" in name or name in (".", ".."):
 			continue
-		if name.endswith(".png") or name in ("lava-replay-result.json", "lava-replay-result.json.tmp", "lava-replay-service.log"):
-			adb_command(adb, serial, "shell", "rm", "-f", DEVICE_FILES + "/" + name)
+		path = DEVICE_FILES + "/" + name
+		if name.endswith(".png"):
+			adb_shell_command(adb, serial, "rm", "-f", path[:-4] + ".json", path)
+		elif name in ("lava-replay-result.json", "lava-replay-result.json.tmp", "lava-replay-service.log"):
+			adb_shell_command(adb, serial, "rm", "-f", path)
 
 
 def lava_cli_command(lava_cli, port, *command, check=True):
@@ -204,9 +207,10 @@ def collect_artifacts(adb, serial, output_directory):
 	output_directory.mkdir(parents=True, exist_ok=True)
 	listing = adb_command(adb, serial, "shell", "ls", "-1", DEVICE_FILES, check=False, capture=True)
 	if listing.returncode == 0:
-		for name in listing.stdout.splitlines():
-			name = name.strip()
-			if name.endswith(".png") or name.endswith(".log") or name == "lava-replay-result.json":
+		names = {name.strip() for name in listing.stdout.splitlines()}
+		for name in sorted(names):
+			sidecar = name.endswith(".json") and name[:-5] + ".png" in names
+			if name.endswith(".png") or sidecar or name.endswith(".log") or name == "lava-replay-result.json":
 				adb_command(adb, serial, "pull", DEVICE_FILES + "/" + name, str(output_directory / name), check=False)
 	logcat = adb_command(adb, serial, "logcat", "-d", "-s", "VULKAN_LAVATUBE:*", check=False, capture=True)
 	(output_directory / "logcat.txt").write_text(logcat.stdout, encoding="utf-8")

@@ -236,6 +236,23 @@ uint8_t lava_file_reader::step()
 	return r;
 }
 
+void lava_file_reader::finish_screenshot_readbacks()
+{
+	for (auto& capture : screenshot_readbacks)
+	{
+		if (!parent->screenshots().finish(capture))
+		{
+			DIE("Failed to write screenshot for frame %u", capture.metadata["frame"].asUInt());
+		}
+	}
+	screenshot_readbacks.clear();
+	if (stop_after_frame_boundary)
+	{
+		stop_after_frame_boundary = false;
+		parent->request_stop(is_replay() ? device : VK_NULL_HANDLE);
+	}
+}
+
 void lava_file_reader::complete_packet()
 {
 	if (!current_packet_open) return;

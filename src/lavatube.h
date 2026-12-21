@@ -706,6 +706,7 @@ struct trackedswapchain_replay : trackedswapchain
 	VkSwapchainKHR swapchain = VK_NULL_HANDLE;
 	uint32_t next_swapchain_image = 0;
 	uint32_t next_stored_image = 0;
+	uint32_t presented_trace_slot = CONTAINER_INVALID_INDEX;
 	std::vector<uint32_t> acquired_real_image_indices;
 	std::vector<VkImage> virtual_images;
 	std::vector<VkCommandBuffer> virtual_cmdbuffers;
@@ -721,6 +722,7 @@ struct trackedswapchain_replay : trackedswapchain
 	VkImageUsageFlags real_image_usage = 0;
 	uint32_t real_min_image_count = 0;
 	VkPresentModeKHR real_present_mode = VK_PRESENT_MODE_MAX_ENUM_KHR;
+	VkSurfaceTransformFlagBitsKHR real_pre_transform = VK_SURFACE_TRANSFORM_FLAG_BITS_MAX_ENUM_KHR;
 	bool virtual_present_uses_blit = false;
 	bool initialized = false;
 	VkDevice device = VK_NULL_HANDLE;

@@ -369,11 +369,6 @@ public:
 		return mReplayScreenshots;
 	}
 
-	void destroy_screenshot_resources()
-	{
-		mReplayScreenshots.destroy();
-	}
-
 	std::vector<std::thread> threads;
 
 	// The dictionary is read from a JSON file and then mapped from their to our function ids.
@@ -533,6 +528,11 @@ public:
 	uint8_t step();
 	void complete_packet();
 
+	// The current packet submits copies under sync_mutex and reads them back after unlocking.
+	std::vector<replay_screenshot_handler::readback> screenshot_readbacks;
+	bool stop_after_frame_boundary = false;
+	void finish_screenshot_readbacks();
+
 	VkFlags read_VkFlags() { uint32_t t; read_value(&t); return static_cast<VkFlags>(t); }
 
 	inline int thread_index() const { return current.thread; }
@@ -623,6 +623,7 @@ public:
 		}
 		current.frame++;
 		parent->global_frame++;
+		if (parent->screenshots_enabled()) parent->screenshots().record_frame_end(current);
 		// The measurement window starts at the selected start boundary, so stop
 		// after replaying the selected end boundary to cover end - start intervals.
 		if (mEnd != -1 && (int)current.frame == mEnd + 1)

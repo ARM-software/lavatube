@@ -2213,7 +2213,8 @@ def loadfunc(name, node, target, header):
 				z.do('%s retval = stored_retval;' % retval)
 				z.do('// this function is ignored on replay')
 
-	if name in vk.extra_sync or name in ['vkQueuePresentKHR', 'vkQueueBeginDebugUtilsLabelEXT', 'vkQueueEndDebugUtilsLabelEXT', 'vkQueueInsertDebugUtilsLabelEXT']:
+	frame_boundary_call = name in ['vkQueuePresentKHR', 'vkQueueSubmit', 'vkQueueSubmit2', 'vkQueueSubmit2KHR', 'vkQueueBindSparse']
+	if not frame_boundary_call and (name in vk.extra_sync or name in ['vkQueueBeginDebugUtilsLabelEXT', 'vkQueueEndDebugUtilsLabelEXT', 'vkQueueInsertDebugUtilsLabelEXT']):
 		z.do('sync_lock.unlock();')
 	if name in spec.pipeline_execute_commands:
 		z.do('if (reader.is_replay()) replay_instrumentation_post_shader_command(reader, commandBuffer, commandbuffer_data);')
@@ -2265,15 +2266,22 @@ def loadfunc(name, node, target, header):
 	elif retval == 'VkDeviceSize': z.do('cb_context.result.size = retval;')
 	elif retval == 'PFN_vkVoidFunction': z.do('cb_context.result.address = retval;')
 	else: assert False, 'Unhandled callback result type %s from %s' % (retval, name)
-	z.do('if (reader.parent->simulate && !%s_callbacks.empty())' % name)
-	z.brace_begin()
-	z.do('lava::lock_guard callback_sync_lock(sync_mutex);')
-	z.do('for (auto* c : %s_callbacks) c(%s);' % (name, 'cb_context, ' + ', '.join(call_list)))
-	z.brace_end()
-	z.do('else')
-	z.brace_begin()
-	z.do('for (auto* c : %s_callbacks) c(%s);' % (name, 'cb_context, ' + ', '.join(call_list)))
-	z.brace_end()
+	callback_call = 'for (auto* c : %s_callbacks) c(%s);' % (name, 'cb_context, ' + ', '.join(call_list))
+	if frame_boundary_call:
+		# Submit screenshot copies in queue order, then wait without the replay mutex.
+		z.do(callback_call)
+		z.do('sync_lock.unlock();')
+		z.do('reader.finish_screenshot_readbacks();')
+	else:
+		z.do('if (reader.parent->simulate && !%s_callbacks.empty())' % name)
+		z.brace_begin()
+		z.do('lava::lock_guard callback_sync_lock(sync_mutex);')
+		z.do(callback_call)
+		z.brace_end()
+		z.do('else')
+		z.brace_begin()
+		z.do(callback_call)
+		z.brace_end()
 	z.do('if (reader.parent->print_packets && print_params_requested(cb_context)) print_params_publish(cb_context, json_params_%s(%s));' % (name, 'cb_context, ' + ', '.join(call_list) if call_list else 'cb_context'))
 	if name == 'vkQueuePresentKHR':
 		z.do('if (stop_after_present) // if it returns true, then we have hit the end of our global frame range, so terminate everything')

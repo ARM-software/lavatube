@@ -986,8 +986,8 @@ void usage()
 	printf("-S/--save-cache dir    Save cached objects to the specified directory\n");
 	printf("-L/--load-cache dir    Load cached objects from the specified directory\n");
 	printf("-B/--blackhole         Do not actually submit any work to the GPU. May be useful for CPU measurements.\n");
-	printf("--screenshots frames   Generate PNG screenshots for zero-based global frames N[-M][,...]\n");
-	printf("--screenshot-prefix p  Prefix for screenshot PNG names, producing p<frame>.png\n");
+	printf("--screenshots frames   Generate PNG screenshots and JSON sidecars for zero-based global frames N[-M][,...]\n");
+	printf("--screenshot-prefix p  Prefix for screenshot files, producing p<frame>.png and p<frame>.json\n");
 	printf("--skip-missing-input   Exit with code 77 if the input trace file does not exist\n");
 	printf("--no-multithreaded-io  Do not do decompression and file read in a separate thread. May save some CPU load and memory.\n");
 	printf("-s/--sandbox level     Set security sandbox level (from 1 to 3, with 3 the most strict, default %d)\n", (int)DEFAULT_SANDBOX_LEVEL);
@@ -2334,7 +2334,6 @@ int lava_replay_main(int argc, char **argv)
 		service_thread.join();
 		service_state.system_collector.stop();
 	}
-	replayer.destroy_screenshot_resources();
 	replayer.finalize();
 	if (p__custom_allocator) allocators_print(stdout);
 	if (!aborted && !replayer.cleanup_after_stop()) cleanup_xcb_wsi_objects();

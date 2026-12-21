@@ -8,39 +8,20 @@ the same information for both Golden and Replay so comparison tools can measure
 where those signals agree or differ before asking an image model to interpret
 the result.
 
-## 1. Write a JSON sidecar with every screenshot
+## 1. JSON sidecar (implemented in version 1)
 
-Have `lava-replay --screenshots` write `screenshot_frame_N.json` alongside
-`screenshot_frame_N.png`, using the same configured prefix. Use a versioned
-schema that can later reference additional files. Populate it from information
-already available during replay.
+`lava-replay --screenshots` writes `screenshot_frame_N.json` alongside
+`screenshot_frame_N.png`. Both files use `--screenshot-prefix` when specified.
+The sidecar uses existing replay state and requires no additional GPU readback.
 
-- Record the zero-based global frame number, the kind of frame boundary, and
-  the end packet as a trace thread ID and a thread-local packet number. Include
-  a start packet when a recorded start boundary can be identified. If callers
-  later need the whole frame's packet ranges, represent those per thread.
-- Record the PNG dimensions and encoding, and separately record the Vulkan
-  format, extent, and orientation of the image read back. Replay can read a
-  virtual swapchain image or an image named by an explicit frame boundary.
-- Include trace IDs for the swapchain and source image or attachment where
-  available. Include swapchain extent, surface transform, present mode, and
-  damage regions when applicable and available. Label captured settings and
-  effective replay settings separately when both are available.
-
-Present-specific fields are optional because explicit frame boundaries can
-identify an image without a swapchain. A screenshot can have a sidecar as soon
-as the PNG is available, without additional GPU readback. The existing entry
-points are in [hardcode_read.cpp](../../src/hardcode_read.cpp) and
-[replay_screenshot.cpp](../../src/replay_screenshot.cpp).
-
-## 2. Export available attachments on request
+## 2. Export available attachments on request (planned)
 
 Add a `--screenshot-metadata` option to select additional outputs for the
 requested screenshot frames. Start with stored, single-sample depth and stencil
 attachments that are available for readback. Save raw values for numeric
-comparisons and reference the files from the sidecar. Record the pass and command
-position, attachment and image IDs, aspect, format, mip, layer, sample count,
-render area, and the relation to screenshot coordinates where known.
+comparisons and reference the files from the sidecar. Record the pass and
+command position, attachment and image IDs, aspect, format, mip, layer, sample
+count, render area, and the relation to screenshot coordinates where known.
 
 List candidate attachments and record how each was selected. A final color pass
 may apply tone mapping, upscaling, or UI after the scene depth was written. An
@@ -59,7 +40,7 @@ actual arithmetic precision generally remains unknown. Per-pixel draw or
 pipeline attribution is a later investigation. A final fullscreen pass can
 write every pixel after geometry, lighting, and transparency have contributed.
 
-## 3. Retain information that replay would otherwise discard
+## 3. Retain information that replay would otherwise discard (planned)
 
 Snapshot attachments at a suitable pass boundary when their contents are valid
 there but may be overwritten before screenshot readback. Extend this to
@@ -75,7 +56,7 @@ replay as the verification reference and compare it with color from the
 diagnostic replay. Take ordinary repeat-run variation into account when judging
 how well the additional metadata represents the reference output.
 
-## 4. Compare two bundles offline
+## 4. Compare two bundles offline (planned)
 
 Build a tool that reads the Golden and Replay manifests and produces comparison
 artifacts without rerunning either GPU. Match the frame and attachment sources
@@ -88,42 +69,62 @@ depth, and stencil changes where available. Produce a structured report and
 matching crops of Golden and Replay, with the same coordinates and scale. Add
 color and attachment difference maps where they help explain a region.
 
-## Example JSON
+## Version 1 example
 
-Minimal example (we may want to add a lot more info):
+This example shows a screenshot from a virtual swapchain with a replay surface.
 
 ```json
 {
   "schema_version": 1,
-  "replay_provenance": {},
-  "frame": 5,
-  "end_position": { "thread": 1, "packet": 5125 },
+  "provenance": {
+    "replay_version": "0.0.2",
+    "capture_version": "0.0.2",
+    "file": "demo_triangle.api",
+    "timestamp": "2026-12-21T16:26:01Z"
+  },
+  "frame": 0,
+  "frame_end": { "thread": 0, "packet": 182 },
   "boundary_type": "vkQueuePresentKHR",
+  "boundary_call": "vkQueuePresentKHR",
   "source": {
-    "extent": [ 1024, 768 ],
+    "extent": [1280, 720],
     "format": "VK_FORMAT_B8G8R8A8_UNORM",
     "kind": "swapchain",
-    "image_index": 12,
-    "swapchain_index": 3,
-    "swapchain_slot": 1,
-    "pre_transform": "VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR"
+    "storage": "virtual_swapchain_image",
+    "image_index": 0,
+    "swapchain_index": 0,
+    "captured_swapchain_slot": 0,
+    "swapchain_slot": 0,
+    "orientation": "image_coordinates",
+    "mip_level": 0,
+    "array_layer": 0
+  },
+  "swapchain": {
+    "captured": {
+      "extent": [1280, 720],
+      "pre_transform": "VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR",
+      "present_mode": "VK_PRESENT_MODE_IMMEDIATE_KHR"
+    },
+    "replay": {
+      "extent": [1280, 720],
+      "pre_transform": "VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR",
+      "present_mode": "VK_PRESENT_MODE_FIFO_KHR"
+    }
   }
 }
 ```
 
-`image_index` is our globally unique index for the image object (real, not
-virtual), while `swapchain_slot` is the rotating index of the swapchain image
-inside the swapchain (the slot can be legitimately non-deterministic between
-replays, as the order in which swapchain images are given from the Vulkan
-implementation can vary based on timing factors).
+`image_index` identifies the traced image object. For an offscreen present
+copy, it identifies the traced image that was copied. `captured_swapchain_slot`
+is the slot in the trace. `swapchain_slot` is the replay present slot and can
+vary across replays with image acquisition order.
 
-Later we can add:
+The attachment export can add references to extra files under `extras`.
+
 ```json
-  "damage_regions": {},
+{
   "extras": {
-    "<filename>": {}
+    "depth": { "filename": "screenshot_frame_0_depth.bin" }
   }
+}
 ```
-
-to store damage regions (if used) and extra output files (if created) that
-contain more information.

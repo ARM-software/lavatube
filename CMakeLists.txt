@@ -904,6 +904,18 @@ add_lavatube_test(replayer_samples_screenshot_prefix COMMAND lava-replay -C -w n
 set_tests_properties(replayer_samples_screenshot_prefix PROPERTIES FIXTURES_SETUP ReplayScreenshotPrefix WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 add_lavatube_test(replayer_samples_screenshot_prefix_validate COMMAND check_png capture_0.png)
 set_tests_properties(replayer_samples_screenshot_prefix_validate PROPERTIES FIXTURES_REQUIRED ReplayScreenshotPrefix WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+if(NOT ANDROID)
+	add_lavatube_test(replayer_samples_screenshot_metadata
+		COMMAND ${PYTHON_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/check_screenshot_metadata.py
+			capture_0.png 0 vkQueuePresentKHR swapchain)
+	set_tests_properties(replayer_samples_screenshot_metadata PROPERTIES
+		FIXTURES_REQUIRED ReplayScreenshotPrefix WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+	add_lavatube_test(replayer_samples_screenshot_metadata_frame_range
+		COMMAND ${PYTHON_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/check_screenshot_metadata.py
+			screenshot_frame_5.png 5 vkQueuePresentKHR swapchain)
+	set_tests_properties(replayer_samples_screenshot_metadata_frame_range PROPERTIES
+		FIXTURES_REQUIRED ReplayScreenshot7 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+endif()
 add_lavatube_test(replayer_screenshot_invalid_spec COMMAND lava-replay --screenshots 4-2)
 set_tests_properties(replayer_screenshot_invalid_spec PROPERTIES WILL_FAIL TRUE)
 add_lavatube_test(replayer_screenshot_blackhole_rejected COMMAND lava-replay -C -B -w none --screenshots 0 ${PROJECT_SOURCE_DIR}/traces/sample_descriptor_indexing.api)
@@ -1926,6 +1938,13 @@ add_lavatube_test(layer_test_compute_3_frame_boundary_screenshot_validate COMMAN
 set_tests_properties(layer_test_compute_3_frame_boundary_screenshot_validate PROPERTIES
 	FIXTURES_REQUIRED Compute3FrameBoundaryScreenshot
 	WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+if(NOT ANDROID)
+	add_lavatube_test(layer_test_compute_3_frame_boundary_screenshot_metadata
+		COMMAND ${PYTHON_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/check_screenshot_metadata.py
+			frame_boundary_0.png 0 VK_EXT_frame_boundary frame_boundary_image)
+	set_tests_properties(layer_test_compute_3_frame_boundary_screenshot_metadata PROPERTIES
+		FIXTURES_REQUIRED Compute3FrameBoundaryScreenshot WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+endif()
 add_lavatube_test(layer_test_compute_3_frame_boundary_no_frame1
 	COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/cmake/run_if_exists.sh ${CMAKE_CURRENT_BINARY_DIR}/vulkan_compute_3.api
 		${CMAKE_COMMAND}
